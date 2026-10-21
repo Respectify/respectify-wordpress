@@ -3,7 +3,7 @@ Contributors: vintagedave, respectify
 Tags: comments, moderation, community, user engagement, spam
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 0.4.1
+Stable tag: 0.4.2
 License: GPLv3
 License URI: http://www.gnu.org/licenses/gpl-3.0.html
 
@@ -29,6 +29,12 @@ Respectify is available in the Wordpress plugins directory, so:
 4. That's it!
 
 == Changelog ==
+
+= 0.4.2 =
+* Security: comments sent from the comment form with JavaScript now go through WordPress's own comment rules before Respectify is asked. Comments on posts that are closed to comments, private, password-protected or don't exist are refused, as are duplicates and floods, and comments from visitors who are not logged in when your site requires it. WordPress's "Comment must be manually approved" setting and moderation keys now hold these comments too, and other anti-spam plugins such as Akismet see them
+* Security: each visitor can have only a few comments checked per minute, so a script cannot use up your Respectify credit
+* Fix: comments that do not come from your site's comment form are no longer refused with "Invalid comment submission". Replies you write in the WordPress dashboard, comments from the WordPress app, pingbacks and trackbacks, and comments other plugins create (such as WooCommerce reviews added by code) are saved as normal, without a Respectify check
+* A comment held for moderation now shows "Your comment is awaiting moderation" instead of reloading the page
 
 = 0.4.1 =
 * Security: the settings page no longer puts your saved API key into the page. The API Key field is left empty and says a key is saved; leave it blank to keep the current key, or enter a new key to replace it. Test checks the saved key when the field is blank, and then always against the saved server and API version, never a server typed into the form, so the saved key is only ever sent to the server already configured. Browsers are also told not to autofill a password into the field
