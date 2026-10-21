@@ -69,3 +69,10 @@ const RELEVANCE_DEFAULT_SETTINGS = array(
     'banned_topics_mode' => RELEVANCE_DEFAULT_BANNED_TOPICS_MODE,
 );
 
+
+// Comment evaluation rate limit: each comment Respectify evaluates is charged to the site owner's account, and a
+// comment sent back for revision is not stored, so WordPress's own flood check (which looks at stored comments)
+// never sees a script resubmitting. One connecting address may have at most this many comments evaluated per
+// window. Filterable with respectify_comment_evaluations_per_window and respectify_comment_evaluation_window_seconds.
+const COMMENT_EVALUATION_RATE_LIMIT_MAX = 5;
+const COMMENT_EVALUATION_RATE_LIMIT_WINDOW_SECONDS = 60;

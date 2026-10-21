@@ -120,7 +120,13 @@ function get_comment(int $comment_id): ?object {
  */
 function wp_insert_comment(array $commentdata): int {
     WordPressStubState::$inserted_comments[] = $commentdata;
-    return count(WordPressStubState::$inserted_comments);
+    // IDs start well above any comment a test sets up by hand, so a stored comment never replaces one
+    $comment_id = 1000 + count(WordPressStubState::$inserted_comments);
+    WordPressStubState::$comments[$comment_id] = (object) array_merge($commentdata, [
+        'comment_ID' => $comment_id,
+        'comment_approved' => (string) ($commentdata['comment_approved'] ?? '1'),
+    ]);
+    return $comment_id;
 }
 
 
@@ -177,7 +183,7 @@ function wp_mail(string $to, string $subject, string $message, string|array $hea
 }
 
 
-function current_time(string $type): string|int {
+function current_time(string $type, bool $gmt = false): string|int {
     return $type === 'mysql' ? '2026-01-01 00:00:00' : 1767225600;
 }
 
@@ -248,7 +254,7 @@ function absint(mixed $maybeint): int {
 
 
 function get_current_user_id(): int {
-    return 0;
+    return WordPressStubState::$current_user_id;
 }
 
 
@@ -297,14 +303,40 @@ function get_permalink(mixed $post = 0): string|false {
 
 
 function add_action(string $hook_name, callable|string $callback, int $priority = 10, int $accepted_args = 1): bool {
-    // Hooks are never fired in tests; tests call the hooked functions directly
-    return true;
+    return add_filter($hook_name, $callback, $priority, $accepted_args);
 }
 
 
 function add_filter(string $hook_name, callable|string $callback, int $priority = 10, int $accepted_args = 1): bool {
-    // Filters are never applied in tests; tests call the filter functions directly
+    // Registered, and run by apply_filters()/do_action(). Nothing the plugin registers while the test files load
+    // survives into a test: WordPressStubState::reset() clears every hook.
+    if (is_callable($callback)) {
+        WordPressStubState::$hooks[$hook_name][$priority][] = ['callback' => $callback, 'accepted_args' => $accepted_args];
+    }
     return true;
+}
+
+
+function apply_filters(string $hook_name, mixed $value, mixed ...$args): mixed {
+    $priorities = WordPressStubState::$hooks[$hook_name] ?? [];
+    ksort($priorities);
+    foreach ($priorities as $callbacks) {
+        foreach ($callbacks as $hooked) {
+            $value = call_user_func_array($hooked['callback'], array_slice([$value, ...$args], 0, $hooked['accepted_args']));
+        }
+    }
+    return $value;
+}
+
+
+function do_action(string $hook_name, mixed ...$args): void {
+    $priorities = WordPressStubState::$hooks[$hook_name] ?? [];
+    ksort($priorities);
+    foreach ($priorities as $callbacks) {
+        foreach ($callbacks as $hooked) {
+            call_user_func_array($hooked['callback'], array_slice($args, 0, $hooked['accepted_args']));
+        }
+    }
 }
 
 
@@ -343,4 +375,343 @@ function checked(mixed $checked, mixed $current = true, bool $display = true): s
 
 function esc_attr(string $text): string {
     return htmlspecialchars($text, ENT_QUOTES, 'UTF-8');
+}
+
+
+
+/*
+ * WordPress's comment pipeline: wp_handle_comment_submission() (what wp-comments-post.php calls), wp_new_comment(),
+ * wp_filter_comment() and wp_allow_comment(), condensed from WordPress 6.9. They keep core's order and the checks the
+ * plugin depends on: the post checks, the registration and name/email settings, the preprocess_comment filter, then
+ * the duplicate and flood checks and the approval status (manual approval, moderation and disallowed keys, and the
+ * pre_comment_approved filter). The database queries become reads of the stub state.
+ */
+
+
+final class WP_User {
+
+    public function __construct(
+        public int $ID = 0,
+        public string $display_name = '',
+        public string $user_login = '',
+        public string $user_email = '',
+        public string $user_url = ''
+    ) {
+    }
+
+
+    public function exists(): bool {
+        return $this->ID !== 0;
+    }
+}
+
+
+function wp_get_current_user(): WP_User {
+    $user_id = WordPressStubState::$current_user_id;
+    return $user_id === 0
+        ? new WP_User()
+        : new WP_User($user_id, 'Logged In User', 'loggedin', 'logged-in-user@example.test', '');
+}
+
+
+function current_user_can(string $capability, mixed ...$args): bool {
+    return WordPressStubState::$current_user_id !== 0 && in_array($capability, WordPressStubState::$current_user_capabilities, true);
+}
+
+
+function get_post(mixed $post = null): ?object {
+    $post_id = is_object($post) ? (int) $post->ID : (int) $post;
+    return WordPressStubState::$posts[$post_id] ?? null;
+}
+
+
+function get_post_status(mixed $post = null): string|false {
+    $post_object = get_post($post);
+    return $post_object === null ? false : (string) $post_object->post_status;
+}
+
+
+function get_post_status_object(string $post_status): ?object {
+    $statuses = [
+        'publish' => ['public' => true, 'private' => false],
+        'future' => ['public' => false, 'private' => false],
+        'draft' => ['public' => false, 'private' => false],
+        'pending' => ['public' => false, 'private' => false],
+        'private' => ['public' => false, 'private' => true],
+        'trash' => ['public' => false, 'private' => false],
+        'inherit' => ['public' => false, 'private' => false],
+    ];
+    return isset($statuses[$post_status]) ? (object) ($statuses[$post_status] + ['name' => $post_status]) : null;
+}
+
+
+function comments_open(mixed $post = null): bool {
+    $post_object = get_post($post);
+    $is_open = $post_object !== null && $post_object->comment_status === 'open';
+    return (bool) apply_filters('comments_open', $is_open, $post_object === null ? 0 : (int) $post_object->ID);
+}
+
+
+function post_password_required(mixed $post = null): bool {
+    $post_object = get_post($post);
+    if ($post_object === null || $post_object->post_password === '') {
+        return false;
+    }
+    return !in_array((int) $post_object->ID, WordPressStubState::$unlocked_post_ids, true);
+}
+
+
+function is_email(string $email): string|false {
+    return filter_var($email, FILTER_VALIDATE_EMAIL) === false ? false : $email;
+}
+
+
+/**
+ * @param array<string, mixed> $comment_data
+ */
+function wp_check_comment_data_max_lengths(array $comment_data): bool|WP_Error {
+    if (mb_strlen((string) ($comment_data['comment_content'] ?? '')) > 65525) {
+        return new WP_Error('comment_content_column_length', 'Your comment is too long.', 200);
+    }
+    return true;
+}
+
+
+function wp_slash(mixed $value): mixed {
+    if (is_array($value)) {
+        return array_map('wp_slash', $value);
+    }
+    return is_string($value) ? addslashes($value) : $value;
+}
+
+
+/**
+ * @param array<string, mixed> $comment_data Unslashed, as wp-comments-post.php passes wp_unslash($_POST).
+ */
+function wp_handle_comment_submission(array $comment_data): object {
+    $comment_post_id = isset($comment_data['comment_post_ID']) ? (int) $comment_data['comment_post_ID'] : 0;
+    $comment_author = isset($comment_data['author']) && is_string($comment_data['author']) ? trim(strip_tags($comment_data['author'])) : '';
+    $comment_author_email = isset($comment_data['email']) && is_string($comment_data['email']) ? trim($comment_data['email']) : '';
+    $comment_author_url = isset($comment_data['url']) && is_string($comment_data['url']) ? trim($comment_data['url']) : '';
+    $comment_content = isset($comment_data['comment']) && is_string($comment_data['comment']) ? trim($comment_data['comment']) : '';
+    $comment_parent = isset($comment_data['comment_parent']) ? absint($comment_data['comment_parent']) : 0;
+
+    $post = get_post($comment_post_id);
+    if ($post === null || empty($post->comment_status)) {
+        do_action('comment_id_not_found', $comment_post_id);
+        return new WP_Error('comment_id_not_found');
+    }
+
+    $status = (string) get_post_status($post);
+    if ($status === 'private' && !current_user_can('read_post', $comment_post_id)) {
+        return new WP_Error('comment_id_not_found');
+    }
+    $status_obj = get_post_status_object($status);
+
+    if (!comments_open($comment_post_id)) {
+        do_action('comment_closed', $comment_post_id);
+        return new WP_Error('comment_closed', 'Sorry, comments are closed for this item.', 403);
+    } elseif ($status === 'trash') {
+        do_action('comment_on_trash', $comment_post_id);
+        return new WP_Error('comment_on_trash');
+    } elseif ($status_obj === null || (!$status_obj->public && !$status_obj->private)) {
+        do_action('comment_on_draft', $comment_post_id);
+        return current_user_can('read_post', $comment_post_id)
+            ? new WP_Error('comment_on_draft', 'Sorry, comments are not allowed for this item.', 403)
+            : new WP_Error('comment_on_draft');
+    } elseif (post_password_required($comment_post_id)) {
+        do_action('comment_on_password_protected', $comment_post_id);
+        return new WP_Error('comment_on_password_protected');
+    }
+    do_action('pre_comment_on_post', $comment_post_id);
+
+    $user = wp_get_current_user();
+    $user_id = 0;
+    if ($user->exists()) {
+        $comment_author = $user->display_name !== '' ? $user->display_name : $user->user_login;
+        $comment_author_email = $user->user_email;
+        $comment_author_url = $user->user_url;
+        $user_id = $user->ID;
+    } elseif (get_option('comment_registration')) {
+        return new WP_Error('not_logged_in', 'Sorry, you must be logged in to comment.', 403);
+    }
+
+    if (get_option('require_name_email') && !$user->exists()) {
+        if ($comment_author_email === '' || $comment_author === '') {
+            return new WP_Error('require_name_email', '<strong>Error:</strong> Please fill the required fields.', 200);
+        } elseif (!is_email($comment_author_email)) {
+            return new WP_Error('require_valid_email', '<strong>Error:</strong> Please enter a valid email address.', 200);
+        }
+    }
+
+    $commentdata = [
+        'comment_post_ID' => $comment_post_id,
+        'comment_author' => $comment_author,
+        'comment_author_email' => $comment_author_email,
+        'comment_author_url' => $comment_author_url,
+        'comment_content' => $comment_content,
+        'comment_type' => 'comment',
+        'comment_parent' => $comment_parent,
+        'user_id' => $user_id,
+    ];
+
+    $check_max_lengths = wp_check_comment_data_max_lengths($commentdata);
+    if ($check_max_lengths instanceof WP_Error) {
+        return $check_max_lengths;
+    }
+
+    if ($comment_content === '') {
+        return new WP_Error('require_valid_comment', '<strong>Error:</strong> Please type your comment text.', 200);
+    }
+
+    $comment_id = wp_new_comment(wp_slash($commentdata), true);
+    if ($comment_id instanceof WP_Error) {
+        return $comment_id;
+    }
+    if (!$comment_id) {
+        return new WP_Error('comment_save_error', 'The comment could not be saved. Please try again later.', 500);
+    }
+
+    return get_comment($comment_id) ?? new WP_Error('comment_save_error', 'The comment could not be saved.', 500);
+}
+
+
+/**
+ * @param array<string, mixed> $commentdata Slashed.
+ */
+function wp_new_comment(array $commentdata, bool $wp_error = false): int|false|WP_Error {
+    if (isset($commentdata['user_ID'])) {
+        $commentdata['user_id'] = (int) $commentdata['user_ID'];
+    }
+
+    $commentdata = apply_filters('preprocess_comment', $commentdata);
+
+    $commentdata['comment_post_ID'] = (int) $commentdata['comment_post_ID'];
+    $commentdata['user_id'] = (int) ($commentdata['user_id'] ?? 0);
+    $commentdata['comment_parent'] = isset($commentdata['comment_parent']) ? absint($commentdata['comment_parent']) : 0;
+    if (!isset($commentdata['comment_author_IP'])) {
+        $commentdata['comment_author_IP'] = $_SERVER['REMOTE_ADDR'] ?? '';
+    }
+    $commentdata['comment_author_IP'] = preg_replace('/[^0-9a-fA-F:., ]/', '', (string) $commentdata['comment_author_IP']);
+    if (!isset($commentdata['comment_agent'])) {
+        $commentdata['comment_agent'] = $_SERVER['HTTP_USER_AGENT'] ?? '';
+    }
+    $commentdata['comment_agent'] = substr((string) $commentdata['comment_agent'], 0, 254);
+    if (empty($commentdata['comment_date'])) {
+        $commentdata['comment_date'] = current_time('mysql');
+    }
+    if (empty($commentdata['comment_date_gmt'])) {
+        $commentdata['comment_date_gmt'] = current_time('mysql', true);
+    }
+    if (empty($commentdata['comment_type'])) {
+        $commentdata['comment_type'] = 'comment';
+    }
+
+    $commentdata = wp_filter_comment($commentdata);
+
+    $commentdata['comment_approved'] = wp_allow_comment($commentdata, $wp_error);
+    if ($commentdata['comment_approved'] instanceof WP_Error) {
+        return $commentdata['comment_approved'];
+    }
+
+    $comment_id = wp_insert_comment($commentdata);
+    do_action('comment_post', $comment_id, $commentdata['comment_approved'], $commentdata);
+    return $comment_id;
+}
+
+
+/**
+ * @param array<string, mixed> $commentdata
+ * @return array<string, mixed>
+ */
+function wp_filter_comment(array $commentdata): array {
+    $commentdata['user_id'] = apply_filters('pre_user_id', $commentdata['user_id'] ?? 0);
+    $commentdata['comment_agent'] = apply_filters('pre_comment_user_agent', $commentdata['comment_agent'] ?? '');
+    $commentdata['comment_author'] = apply_filters('pre_comment_author_name', $commentdata['comment_author'] ?? '');
+    $commentdata['comment_content'] = apply_filters('pre_comment_content', $commentdata['comment_content'] ?? '');
+    $commentdata['comment_author_IP'] = apply_filters('pre_comment_user_ip', $commentdata['comment_author_IP'] ?? '');
+    $commentdata['comment_author_url'] = apply_filters('pre_comment_author_url', $commentdata['comment_author_url'] ?? '');
+    $commentdata['comment_author_email'] = apply_filters('pre_comment_author_email', $commentdata['comment_author_email'] ?? '');
+    $commentdata['filtered'] = true;
+    return $commentdata;
+}
+
+
+/**
+ * Whether any line of a newline-separated keys option appears in any of the given comment fields, as core's
+ * check_comment() and wp_check_comment_disallowed_list() match them.
+ *
+ * @param array<int, string> $fields
+ */
+function respectify_test_stub_keys_match(string $option_name, array $fields): bool {
+    $keys = array_filter(array_map('trim', explode("\n", (string) get_option($option_name, ''))));
+    foreach ($keys as $key) {
+        foreach ($fields as $field) {
+            if (stripos($field, $key) !== false) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+
+/**
+ * @param array<string, mixed> $commentdata
+ */
+function wp_allow_comment(array $commentdata, bool $wp_error = false): int|string|WP_Error {
+    // Duplicate check: the same text from the same author or email on the same post and parent, unless trashed
+    $dupe_id = null;
+    foreach (WordPressStubState::$comments as $existing_id => $existing) {
+        if ((int) ($existing->comment_post_ID ?? 0) !== (int) $commentdata['comment_post_ID']
+            || (int) ($existing->comment_parent ?? 0) !== (int) $commentdata['comment_parent']
+            || (string) ($existing->comment_approved ?? '1') === 'trash'
+            || wp_unslash((string) ($existing->comment_content ?? '')) !== wp_unslash((string) $commentdata['comment_content'])) {
+            continue;
+        }
+        $same_author = (string) ($existing->comment_author ?? '') === (string) $commentdata['comment_author'];
+        $same_email = $commentdata['comment_author_email'] !== '' && (string) ($existing->comment_author_email ?? '') === (string) $commentdata['comment_author_email'];
+        if ($same_author || $same_email) {
+            $dupe_id = $existing_id;
+            break;
+        }
+    }
+    $dupe_id = apply_filters('duplicate_comment_id', $dupe_id, $commentdata);
+    if ($dupe_id) {
+        do_action('comment_duplicate_trigger', $commentdata);
+        $comment_duplicate_message = apply_filters('comment_duplicate_message', 'Duplicate comment detected; it looks as though you&#8217;ve already said that!');
+        if ($wp_error) {
+            return new WP_Error('comment_duplicate', $comment_duplicate_message, 409);
+        }
+        wp_die($comment_duplicate_message, 409);
+    }
+
+    do_action('check_comment_flood', $commentdata['comment_author_IP'], $commentdata['comment_author_email'], $commentdata['comment_date_gmt'], $wp_error);
+    $is_flood = apply_filters('wp_is_comment_flood', false, $commentdata['comment_author_IP'], $commentdata['comment_author_email'], $commentdata['comment_date_gmt'], $wp_error);
+    if ($is_flood) {
+        $comment_flood_message = apply_filters('comment_flood_message', 'You are posting comments too quickly. Slow down.');
+        return new WP_Error('comment_flood', $comment_flood_message, 429);
+    }
+
+    $comment_fields = [
+        (string) $commentdata['comment_author'],
+        (string) $commentdata['comment_author_email'],
+        (string) $commentdata['comment_author_url'],
+        (string) $commentdata['comment_content'],
+        (string) $commentdata['comment_author_IP'],
+        (string) $commentdata['comment_agent'],
+    ];
+    if (!empty($commentdata['user_id']) && current_user_can('moderate_comments')) {
+        $approved = 1;
+    } else {
+        $needs_moderation = (int) get_option('comment_moderation', 0) === 1
+            || respectify_test_stub_keys_match('moderation_keys', $comment_fields);
+        $approved = $needs_moderation ? 0 : 1;
+        if (respectify_test_stub_keys_match('disallowed_keys', $comment_fields)) {
+            // EMPTY_TRASH_DAYS is 30 by default, so a disallowed comment goes to the trash
+            $approved = 'trash';
+        }
+    }
+
+    return apply_filters('pre_comment_approved', $approved, $commentdata);
 }

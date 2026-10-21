@@ -54,7 +54,11 @@
                         var successMessage = $('<p class="respectify-message respectify-success">' + response.data.message + '</p>');
                         form.before(successMessage);
                         // Append the new comment to the comment list
-                        if (response.data.comment_html) {
+                        if (response.data.is_approved === false) {
+                            // Held for moderation (or otherwise not published): there is nothing new to show,
+                            // so keep the message on screen instead of reloading it away
+                            isSubmitting = false;
+                        } else if (response.data.comment_html) {
                             // Assuming the comments are in a <ol> or <ul> with class 'comment-list'
                             $('.comment-list').append(response.data.comment_html);
                             // Allow new submissions for another comment

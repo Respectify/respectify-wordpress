@@ -40,6 +40,27 @@ final class WordPressStubState {
     /** @var array<int, array{setting: string, code: string, message: string, type: string}> Errors passed to add_settings_error(), in order. */
     public static array $settings_errors = [];
 
+    /**
+     * Callbacks passed to add_filter() and add_action(), keyed by hook name then priority. apply_filters() and
+     * do_action() call them, so a test can register the plugin's own hooks, or a core or third-party behaviour,
+     * and see it run as it would in WordPress.
+     *
+     * @var array<string, array<int, array<int, array{callback: callable, accepted_args: int}>>>
+     */
+    public static array $hooks = [];
+
+    /** @var array<int, object> Posts keyed by post ID, returned by get_post(). See WordPressStubState::addPost(). */
+    public static array $posts = [];
+
+    /** @var array<int, int> IDs of password-protected posts whose password the visitor has entered. */
+    public static array $unlocked_post_ids = [];
+
+    /** The logged-in user's ID; 0 means a logged-out visitor. */
+    public static int $current_user_id = 0;
+
+    /** @var array<int, string> Capabilities the logged-in user has, for current_user_can(). */
+    public static array $current_user_capabilities = [];
+
 
     public static function reset(): void {
         self::$options = [];
@@ -53,5 +74,27 @@ final class WordPressStubState {
         self::$is_doing_ajax = false;
         self::$registered_settings = [];
         self::$settings_errors = [];
+        self::$hooks = [];
+        self::$posts = [];
+        self::$unlocked_post_ids = [];
+        self::$current_user_id = 0;
+        self::$current_user_capabilities = [];
+    }
+
+
+    /**
+     * Add a post that WordPress would accept comments on unless a field is overridden: published, open for
+     * comments and with no password.
+     *
+     * @param array<string, mixed> $overrides Post fields to change, eg ['comment_status' => 'closed'].
+     */
+    public static function addPost(int $post_id, array $overrides = []): void {
+        self::$posts[$post_id] = (object) array_merge([
+            'ID' => $post_id,
+            'post_type' => 'post',
+            'post_status' => 'publish',
+            'comment_status' => 'open',
+            'post_password' => '',
+        ], $overrides);
     }
 }

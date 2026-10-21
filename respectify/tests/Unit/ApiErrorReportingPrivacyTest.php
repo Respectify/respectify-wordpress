@@ -54,6 +54,8 @@ final class ApiErrorReportingPrivacyTest extends TestCase {
 
     protected function setUp(): void {
         WordPressStubState::reset();
+        // A published post open for comments: WordPress refuses comments on anything else before they are evaluated
+        WordPressStubState::addPost(self::POST_ID);
         $_POST = [];
         WordPressStubState::$options['admin_email'] = self::ADMIN_EMAIL;
         WordPressStubState::$options[\Respectify\OPTION_ASSESSMENT_SETTINGS] = [
@@ -212,6 +214,8 @@ final class ApiErrorReportingPrivacyTest extends TestCase {
         $plugin = $plugin_class->newInstanceWithoutConstructor();
         $plugin_class->getProperty('respectify_client')->setValue($plugin, $client);
         $plugin_class->getProperty('version')->setValue($plugin, 'test');
+        // As the constructor registers it: the AJAX handler reaches it through WordPress's comment handling
+        add_filter('preprocess_comment', [$plugin, 'respectify_preprocess_comment_no_js']);
         return $plugin;
     }
 
