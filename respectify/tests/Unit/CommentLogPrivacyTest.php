@@ -56,6 +56,8 @@ final class CommentLogPrivacyTest extends TestCase {
     protected function setUp(): void {
         define('WP_DEBUG', true);
         WordPressStubState::reset();
+        // A published post open for comments: WordPress refuses comments on anything else before they are evaluated
+        WordPressStubState::addPost(self::POST_ID);
         $_POST = [];
         $_SERVER['REMOTE_ADDR'] = self::MARKER_AUTHOR_IP;
         $_SERVER['HTTP_USER_AGENT'] = self::MARKER_USER_AGENT;
@@ -88,6 +90,7 @@ final class CommentLogPrivacyTest extends TestCase {
             unlink($this->captured_log_path);
         }
         $_POST = [];
+        unset($GLOBALS['pagenow']);
         unset($_SERVER['REMOTE_ADDR'], $_SERVER['HTTP_USER_AGENT']);
     }
 
@@ -125,6 +128,8 @@ final class CommentLogPrivacyTest extends TestCase {
     public function testPreprocessCommentNoJs_PublishedReply_LogsNoCommentOrCommenterData(): void {
         $plugin = $this->createPlugin(new FakeRespectifyClient(self::cleanMegaCallResult()));
         $_POST['respectify_nonce'] = 'valid-test-nonce';
+        // The comment form without JavaScript posts to wp-comments-post.php, the script Respectify evaluates comments on
+        $GLOBALS['pagenow'] = 'wp-comments-post.php';
 
         $result = $plugin->respectify_preprocess_comment_no_js(self::commentData());
 
@@ -142,6 +147,8 @@ final class CommentLogPrivacyTest extends TestCase {
         );
         $plugin = $this->createPlugin(new FakeRespectifyClient($echoing_error));
         $_POST['respectify_nonce'] = 'valid-test-nonce';
+        // The comment form without JavaScript posts to wp-comments-post.php, the script Respectify evaluates comments on
+        $GLOBALS['pagenow'] = 'wp-comments-post.php';
 
         $termination = $this->runUntilTerminated(
             static fn () => $plugin->respectify_preprocess_comment_no_js(self::commentData())
@@ -174,6 +181,8 @@ final class CommentLogPrivacyTest extends TestCase {
         $plugin = $plugin_class->newInstanceWithoutConstructor();
         $plugin_class->getProperty('respectify_client')->setValue($plugin, $client);
         $plugin_class->getProperty('version')->setValue($plugin, 'test');
+        // As the constructor registers it: the AJAX handler reaches it through WordPress's comment handling
+        add_filter('preprocess_comment', [$plugin, 'respectify_preprocess_comment_no_js']);
         return $plugin;
     }
 

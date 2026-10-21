@@ -24,6 +24,7 @@ use RespectifyScoper\Respectify\Moderation\ModerationCategory;
 
 require_once plugin_dir_path(__FILE__) . 'respectify-utils.php';
 require_once plugin_dir_path(__FILE__) . 'respectify-constants.php';
+require_once plugin_dir_path(__FILE__) . 'respectify-comment-rate-limit.php';
 
 
 /**
@@ -80,6 +81,15 @@ class RespectifyWordpressPlugin {
 	protected RespectifyClientAsync $respectify_client;
 
 	/**
+	 * Whether WordPress is handling a visitor's submission from the public comment form, so the next comment it
+	 * stores is that submission. Set from the pre_comment_on_post action and by ajax_submit_comment(), and used up
+	 * by the comment it marks; see is_public_comment_form_submission().
+	 *
+	 * @var bool
+	 */
+	private bool $is_handling_comment_form_submission = false;
+
+	/**
 	 * Define the core functionality of the plugin.
 	 *
 	 * Set the plugin name and the plugin version that can be used throughout the plugin.
@@ -101,12 +111,7 @@ class RespectifyWordpressPlugin {
 		// Settings saved by versions before 0.4.0 become comment health levels, once
 		\Respectify\respectify_migrate_comment_health_settings();
 
-	    // Hook the AJAX handler for logged-in users
-		add_action('wp_ajax_respectify_submit_comment', array($this, 'ajax_submit_comment'));
-		// Hook the AJAX handler for non-logged-in users
-		add_action('wp_ajax_nopriv_respectify_submit_comment', array($this, 'ajax_submit_comment'));
-		// Intercept comments before they are inserted into the database - non-AJAX, eg when Javascript is disabled
-		add_filter('preprocess_comment', array($this, 'respectify_preprocess_comment_no_js'));
+		$this->register_comment_submission_hooks();
 		// JS and CSS must be included too
 		add_action('wp_enqueue_scripts', array($this, 'enqueue_scripts_and_styles'));
 
@@ -125,6 +130,77 @@ class RespectifyWordpressPlugin {
 		// server to a specific account AND API key, so a different email or key orphans them.
 		add_action('update_option_respectify_email', array($this, 'clear_article_ids_on_email_change'), 10, 2);
 		add_action('update_option_respectify_api_key_encrypted', array($this, 'clear_article_ids_on_api_key_change'), 10, 2);
+	}
+
+	/**
+	 * Register the hooks through which comments reach Respectify.
+	 */
+	public function register_comment_submission_hooks() {
+		// The AJAX comment form, for logged-in and logged-out visitors
+		add_action('wp_ajax_respectify_submit_comment', array($this, 'ajax_submit_comment'));
+		add_action('wp_ajax_nopriv_respectify_submit_comment', array($this, 'ajax_submit_comment'));
+		// Fired only by wp_handle_comment_submission(), which both comment form paths use: it marks the request as
+		// a public comment form submission, the only kind Respectify evaluates
+		add_action('pre_comment_on_post', array($this, 'mark_comment_form_submission'));
+		// Every comment WordPress stores with wp_new_comment() passes this filter; it evaluates only comment form
+		// submissions, so this one filter is where Respectify is called
+		add_filter('preprocess_comment', array($this, 'respectify_preprocess_comment_no_js'));
+	}
+
+	/**
+	 * The pre_comment_on_post action: WordPress is handling a visitor's comment form submission.
+	 */
+	public function mark_comment_form_submission() {
+		$this->is_handling_comment_form_submission = true;
+	}
+
+	/**
+	 * Whether a comment WordPress is about to store came from the public comment form, and so is Respectify's to
+	 * evaluate, rate limit and check the nonce of. Every other comment is left to WordPress as if the plugin were
+	 * not installed.
+	 *
+	 * The answer comes only from what the server knows about the request, never from the submission: in
+	 * particular not from whether the plugin's nonce is present, or leaving the nonce out of a POST to
+	 * wp-comments-post.php would skip Respectify. A comment is a form submission when either:
+	 *
+	 * - WordPress's comment form handling is running: wp_handle_comment_submission(), which wp-comments-post.php
+	 *   always calls and ajax_submit_comment() calls too, fires pre_comment_on_post (it is fired nowhere else in
+	 *   core) after its post checks and before wp_new_comment(). ajax_submit_comment() also sets the flag itself.
+	 *   Another plugin handing a visitor's submission to wp_handle_comment_submission() is a form submission too.
+	 *   The mark covers that one comment only, so it cannot make a later comment in the same request (an admin
+	 *   reply, say) look like a form submission.
+	 * - The script is wp-comments-post.php. WordPress sets $pagenow from PHP_SELF, the script the web server ran,
+	 *   so any comment stored on that request is a visitor's.
+	 *
+	 * Neither holds for admin replies (admin-ajax.php's replyto-comment, which uses wp_new_comment() directly),
+	 * the REST API (core's endpoint does not even apply preprocess_comment; a REST route that calls
+	 * wp_new_comment() never fires pre_comment_on_post), XML-RPC, pingbacks and trackbacks, WooCommerce reviews
+	 * added by code, and comments other plugins create with wp_new_comment(). A REST, XML-RPC or admin request is
+	 * a POST, so the request method says nothing.
+	 *
+	 * Pingbacks and trackbacks are never form submissions whatever the request: they arrive through xmlrpc.php and
+	 * wp-trackback.php, and wp_handle_comment_submission() always sets the type of a form comment itself, so a
+	 * visitor cannot give a form comment one of those types. (A review WooCommerce types 'review' when it is
+	 * posted through the product page's comment form is a form submission and is evaluated.)
+	 *
+	 * @param array<string, mixed> $commentdata The comment data passed to preprocess_comment.
+	 * @return bool
+	 */
+	private function is_public_comment_form_submission(array $commentdata) {
+		$comment_type = isset($commentdata['comment_type']) && is_string($commentdata['comment_type']) ? $commentdata['comment_type'] : '';
+		if ($comment_type === 'pingback' || $comment_type === 'trackback') {
+			return false;
+		}
+
+		// One submission marks one comment: anything else stored later in the request (by code reacting to the new
+		// comment, say) is judged afresh
+		if ($this->is_handling_comment_form_submission) {
+			$this->is_handling_comment_form_submission = false;
+			return true;
+		}
+
+		global $pagenow;
+		return isset($pagenow) && $pagenow === 'wp-comments-post.php';
 	}
 
     /**
@@ -580,12 +656,13 @@ class RespectifyWordpressPlugin {
 	*/
 	public function intercept_comment($commentdata) {
 		// How this all works:
-		// 1. AJAX Submission:
-		//    The JavaScript code submits the comment via AJAX to the ajax_submit_comment handler.
-		//    The AJAX request includes the action 'respectify_submit_comment'.
-		// 2. ajax_submit_comment method:
-		//    Processes the comment data using wp_handle_comment_submission.
-		//    Calls the intercept_comment method to determine what to do with the comment.
+		// 1. Submission:
+		//    The JavaScript code submits the comment via AJAX to ajax_submit_comment, which hands it to
+		//    wp_handle_comment_submission exactly as wp-comments-post.php does for the plain comment form.
+		// 2. WordPress's comment rules:
+		//    WordPress checks the post accepts the comment (exists, open, not a draft or locked, registration, name
+		//    and email), then wp_new_comment applies preprocess_comment, where respectify_preprocess_comment_no_js
+		//    runs the duplicate, flood and approval checks and the rate limit before calling this method.
 		// 3. intercept_comment method:
 		//    Evaluates the comment and decides on an action: post, reject with feedback, or trash. See ACTION_ constants
 
@@ -1194,68 +1271,223 @@ class RespectifyWordpressPlugin {
         return \Respectify\ACTION_PUBLISH;
     }
 
-    /**
-     * AJAX handler for submitting comments.
-     */
+	/**
+	 * AJAX handler for submitting comments, for logged-in and logged-out visitors.
+	 *
+	 * The submission is handed to wp_handle_comment_submission(), the function wp-comments-post.php uses, so an AJAX
+	 * comment obeys every rule a comment posted through the form does: the post must exist, be published (or private
+	 * and readable by this user), be open for comments and not be locked by a password; the Discussion settings for
+	 * registration and name and email apply; and wp_new_comment() runs other plugins' preprocess_comment filters
+	 * (Akismet among them), this plugin's own filter (which calls Respectify, once), the duplicate and flood checks,
+	 * and decides the approval status, so manual approval and moderation keys still hold a comment. Nothing is
+	 * evaluated, so nothing is charged, until WordPress has accepted the submission.
+	 *
+	 * Responds with wp_send_json_error(['message' => ...]) for a refusal or feedback, and wp_send_json_success()
+	 * saying whether the comment was published or is awaiting moderation.
+	 */
 	public function ajax_submit_comment() {
 		\Respectify\respectify_log('ajax_submit_comment called');
-    
-		// Verify nonce
+
+		// The logged-out nonce is the same for every visitor, so it stops cross-site requests, not scripts; WordPress's
+		// rules and the rate limit in preflight_comment handle those
 		$this->verify_comment_nonce();
 
-		// Manually prepare comment data from $_POST
-		$commentdata = array(
-			'comment_post_ID'      => isset($_POST['comment_post_ID']) ? absint($_POST['comment_post_ID']) : 0,
-			'comment_author'       => isset($_POST['author']) ? sanitize_text_field(wp_unslash($_POST['author'])) : '',
-			'comment_author_email' => isset($_POST['email']) ? sanitize_email(wp_unslash($_POST['email'])) : '',
-			'comment_author_url'   => isset($_POST['url']) ? esc_url_raw(wp_unslash($_POST['url'])) : '',
-			'comment_content'      => isset($_POST['comment_content']) ? sanitize_textarea_field(wp_unslash($_POST['comment_content'])) : '',
-			'comment_type'         => '', // Empty for regular comments
-			'comment_parent'       => isset($_POST['comment_parent']) ? absint($_POST['comment_parent']) : 0,
-			'user_id'              => get_current_user_id(),
-			'comment_author_IP'    => isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '',
-			'comment_agent'        => isset($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : '',
-			'comment_date'         => current_time('mysql'),
-			'comment_approved'     => 1, // Adjust approval status as needed
+		// The fields wp-comments-post.php reads from the comment form, unslashed as it passes them
+		$comment_submission = array(
+			'comment_post_ID' => isset($_POST['comment_post_ID']) ? absint(wp_unslash($_POST['comment_post_ID'])) : 0,
+			'author'          => isset($_POST['author']) ? sanitize_text_field(wp_unslash($_POST['author'])) : '',
+			'email'           => isset($_POST['email']) ? sanitize_email(wp_unslash($_POST['email'])) : '',
+			'url'             => isset($_POST['url']) ? esc_url_raw(wp_unslash($_POST['url'])) : '',
+			'comment'         => isset($_POST['comment_content']) ? sanitize_textarea_field(wp_unslash($_POST['comment_content'])) : '',
+			'comment_parent'  => isset($_POST['comment_parent']) ? absint(wp_unslash($_POST['comment_parent'])) : 0,
 		);
 
-		// Log the comment data for debugging
-		\Respectify\respectify_log('Comment data prepared: ' . \Respectify\respectify_comment_log_summary($commentdata));
+		// The plugin's own comment form: Respectify evaluates it, whether or not WordPress's comment handling marks it
+		$this->is_handling_comment_form_submission = true;
+		$comment = wp_handle_comment_submission($comment_submission);
+		// Used up by the comment it marked, or still unused if WordPress refused the submission first: either way
+		// it must not carry over to another comment
+		$this->is_handling_comment_form_submission = false;
 
-		// Intercept and process the comment
-		$result = $this->intercept_comment($commentdata);
-	
-		if (is_wp_error($result)) {
+		if (is_wp_error($comment)) {
+			\Respectify\respectify_log('Comment submission refused by WordPress: ' . $comment->get_error_code());
 			wp_send_json_error([
-				'message' => $result->get_error_message(),
-				'data'    => $result->get_error_data(),
+				'message' => $this->get_comment_refusal_message($comment),
+				'data'    => $comment->get_error_data(),
 			]);
-		} else {
-			// Log the result before inserting
-			\Respectify\respectify_log('Comment result before insertion: ' . \Respectify\respectify_comment_log_summary($result));
-			
-			// Insert the comment into the database directly
-			$comment_id = wp_insert_comment($result);
-			
-			if (is_wp_error($comment_id)) {
-				wp_send_json_error(['message' => $comment_id->get_error_message()]);
-			} else {
-				// Comment inserted successfully
-				wp_send_json_success([
-					'message'    => 'Your comment has been posted.',
-					'comment_id' => $comment_id,
-				]);
-			}
+			return;
 		}
+
+		// WordPress decided the status: a comment Respectify passed can still be held by manual approval, a
+		// moderation key or another plugin. Only a published comment is described as posted.
+		$is_approved = (string) $comment->comment_approved === '1';
+		\Respectify\respectify_log('Comment stored: ' . ($is_approved ? 'approved' : 'not approved'));
+		wp_send_json_success([
+			'message'     => $is_approved
+				? esc_html__('Your comment has been posted.', 'respectify')
+				: esc_html__('Your comment is awaiting moderation.', 'respectify'),
+			'comment_id'  => (int) $comment->comment_ID,
+			'is_approved' => $is_approved,
+		]);
 	}
 
-	// For when Javascript is turned off
+	/**
+	 * The message to show for a refused submission. WordPress gives some refusals no message (a missing, draft,
+	 * trashed or password-protected post), so as not to say which of those it is; those get a general one.
+	 *
+	 * @param \WP_Error $refusal The refusal from WordPress or from this plugin's checks.
+	 * @return string Message HTML. It comes from WordPress, its filters or this plugin, never from the submission.
+	 */
+	private function get_comment_refusal_message(\WP_Error $refusal) {
+		$message = $refusal->get_error_message();
+		if ($message === '') {
+			return esc_html__('Sorry, comments are not allowed for this item.', 'respectify');
+		}
+		return $message;
+	}
+
+	/**
+	 * End the request for a comment refused before it was evaluated, in the form the request expects: JSON for the
+	 * AJAX comment form, an error page like wp-comments-post.php's for the plain one.
+	 *
+	 * @param \WP_Error $refusal Why the comment is refused.
+	 */
+	private function refuse_comment_submission(\WP_Error $refusal) {
+		$message = $this->get_comment_refusal_message($refusal);
+		$error_data = $refusal->get_error_data();
+
+		if (wp_doing_ajax()) {
+			wp_send_json_error([
+				'message' => $message,
+				'data'    => $error_data,
+			]);
+		}
+
+		$status_code = is_int($error_data) && $error_data >= 400 ? $error_data : 403;
+		wp_die('<p>' . $message . '</p>', esc_html__('Comment Submission Failure', 'respectify'), array('response' => $status_code, 'back_link' => true));
+	}
+
+	/**
+	 * Decide whether a comment WordPress is about to store should be evaluated, before any paid API call.
+	 *
+	 * WordPress applies preprocess_comment before its duplicate and flood checks and before it decides the approval
+	 * status (wp_new_comment calls wp_allow_comment afterwards), so this runs wp_allow_comment first, on the comment
+	 * as wp_new_comment will present it. A refusal there (duplicate, flood) is returned. A comment WordPress will
+	 * store as spam or trash (disallowed keys, or another anti-spam plugin's verdict) is not evaluated: it is never
+	 * shown, so evaluating it would spend credit for nothing. Last comes the per-address rate limit, which counts
+	 * only comments that would otherwise be evaluated.
+	 *
+	 * @param array<string, mixed> $commentdata The comment data passed to preprocess_comment.
+	 * @return bool|\WP_Error True to evaluate, false to pass the comment to WordPress unevaluated, or why it is refused.
+	 */
+	private function preflight_comment(array $commentdata) {
+		// wp_handle_comment_submission has already checked the post; other callers of wp_new_comment may not have.
+		// A missing post must never reach the API: its empty content would start a paid article context request.
+		$post_id = isset($commentdata['comment_post_ID']) ? (int) $commentdata['comment_post_ID'] : 0;
+		if ($post_id <= 0 || get_post($post_id) === null) {
+			\Respectify\respectify_log('Comment refused: the post does not exist');
+			return new \WP_Error('comment_id_not_found', '', 404);
+		}
+
+		$approval = wp_allow_comment($this->prepare_comment_for_acceptance_check($commentdata), true);
+		if (is_wp_error($approval)) {
+			\Respectify\respectify_log('Comment refused by WordPress before evaluation: ' . $approval->get_error_code());
+			return $approval;
+		}
+		if ($approval === 'spam' || $approval === 'trash') {
+			\Respectify\respectify_log('WordPress will store the comment as ' . $approval . ' - not evaluating it');
+			return false;
+		}
+
+		if (!\Respectify\respectify_consume_comment_evaluation_allowance(\Respectify\respectify_get_comment_client_ip())) {
+			\Respectify\respectify_log('Comment refused: the address is rate limited');
+			return new \WP_Error(
+				'respectify_rate_limited',
+				esc_html__('You are submitting comments too quickly. Please wait a minute and try again.', 'respectify'),
+				429
+			);
+		}
+
+		return true;
+	}
+
+	/**
+	 * The comment as wp_new_comment() hands it to wp_allow_comment(): the fields it fills in after preprocess_comment
+	 * (address, user agent, dates, type) are filled in the same way, then wp_filter_comment() applies the same
+	 * filters, so the duplicate, flood and key checks see what they will see when WordPress stores the comment.
+	 *
+	 * @param array<string, mixed> $commentdata The comment data passed to preprocess_comment (slashed).
+	 * @return array<string, mixed>
+	 */
+	private function prepare_comment_for_acceptance_check(array $commentdata) {
+		$candidate = $commentdata;
+		if (isset($candidate['user_ID'])) {
+			$candidate['user_id'] = (int) $candidate['user_ID'];
+		}
+		$candidate['comment_post_ID'] = (int) ($candidate['comment_post_ID'] ?? 0);
+		$candidate['user_id'] = (int) ($candidate['user_id'] ?? 0);
+		$candidate['comment_parent'] = absint($candidate['comment_parent'] ?? 0);
+		$candidate += array(
+			'comment_author'       => '',
+			'comment_author_email' => '',
+			'comment_author_url'   => '',
+			'comment_content'      => '',
+		);
+		if (!isset($candidate['comment_author_IP'])) {
+			$candidate['comment_author_IP'] = \Respectify\respectify_get_comment_client_ip();
+		}
+		$candidate['comment_author_IP'] = (string) preg_replace('/[^0-9a-fA-F:., ]/', '', (string) $candidate['comment_author_IP']);
+		if (!isset($candidate['comment_agent'])) {
+			$candidate['comment_agent'] = isset($_SERVER['HTTP_USER_AGENT']) && is_string($_SERVER['HTTP_USER_AGENT']) ? wp_unslash($_SERVER['HTTP_USER_AGENT']) : '';
+		}
+		$candidate['comment_agent'] = substr((string) $candidate['comment_agent'], 0, 254);
+		if (empty($candidate['comment_date'])) {
+			$candidate['comment_date'] = current_time('mysql');
+		}
+		if (empty($candidate['comment_date_gmt'])) {
+			$candidate['comment_date_gmt'] = current_time('mysql', true);
+		}
+		if (empty($candidate['comment_type'])) {
+			$candidate['comment_type'] = 'comment';
+		}
+
+		return wp_filter_comment($candidate);
+	}
+
+	/**
+	 * The preprocess_comment filter: evaluate a comment WordPress is about to store, from the plain comment form
+	 * (wp-comments-post.php) and from ajax_submit_comment alike. Any other comment (see
+	 * is_public_comment_form_submission()) is returned untouched. Its name is kept from when it served only the
+	 * form without JavaScript, so code that removes it by name still can.
+	 *
+	 * Refused (duplicate, flood, rate limited) or sent-back comments end the request: JSON for AJAX, an error page
+	 * otherwise. A comment to publish is returned for WordPress to store; WordPress then decides its approval
+	 * status, so manual approval and moderation keys still apply.
+	 *
+	 * @param array<string, mixed> $commentdata The comment data.
+	 * @return array<string, mixed> The comment data, with Respectify's evaluation for a comment to publish.
+	 */
 	public function respectify_preprocess_comment_no_js($commentdata) {
-		// Intercept and evaluate the comment
-		\Respectify\respectify_log('Intercepting comment with JS turned off: ' . \Respectify\respectify_comment_log_summary($commentdata));
+		// Admin replies, REST and XML-RPC comments, pingbacks, trackbacks and comments other code stores are not
+		// Respectify's: returned untouched, with no nonce check, no rate limit and no API call
+		if (!$this->is_public_comment_form_submission($commentdata)) {
+			return $commentdata;
+		}
+
+		\Respectify\respectify_log('Intercepting comment: ' . \Respectify\respectify_comment_log_summary($commentdata));
 
 		// Verify nonce
 		$this->verify_comment_nonce();
+
+		// Nothing is sent to the API until WordPress would accept the comment and the address is within its limit
+		$preflight = $this->preflight_comment($commentdata);
+		if (is_wp_error($preflight)) {
+			$this->refuse_comment_submission($preflight);
+			return $commentdata;
+		}
+		if ($preflight === false) {
+			return $commentdata;
+		}
 
 		$result = $this->intercept_comment($commentdata);
 
@@ -1263,7 +1495,16 @@ class RespectifyWordpressPlugin {
 
 		if (is_wp_error($result)) {
 			\Respectify\respectify_log('Comment rejected: ' . $result->get_error_code());
-			
+
+			if (wp_doing_ajax()) {
+				// The shape the front-end script shows: data.message, here the escaped feedback HTML
+				wp_send_json_error([
+					'message' => $result->get_error_message(),
+					'data'    => $result->get_error_data(),
+				]);
+				return $commentdata;
+			}
+
 			// Create a properly formatted HTML error page
 			$html = '<!DOCTYPE html>
 			<html>
@@ -1286,7 +1527,7 @@ class RespectifyWordpressPlugin {
 			// Handle the error with proper HTML formatting
 			wp_die($html, esc_html__('Please revise your comment', 'respectify'), array('back_link' => false));
 		}
-	
+
 		\Respectify\respectify_log('Comment allowed: ' . \Respectify\respectify_comment_log_summary($result));
 		// Return processed comment data
 		return $result;
