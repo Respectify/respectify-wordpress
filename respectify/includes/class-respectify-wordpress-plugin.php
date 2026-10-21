@@ -81,6 +81,15 @@ class RespectifyWordpressPlugin {
 	protected RespectifyClientAsync $respectify_client;
 
 	/**
+	 * Whether WordPress is handling a visitor's submission from the public comment form, so the next comment it
+	 * stores is that submission. Set from the pre_comment_on_post action and by ajax_submit_comment(), and used up
+	 * by the comment it marks; see is_public_comment_form_submission().
+	 *
+	 * @var bool
+	 */
+	private bool $is_handling_comment_form_submission = false;
+
+	/**
 	 * Define the core functionality of the plugin.
 	 *
 	 * Set the plugin name and the plugin version that can be used throughout the plugin.
@@ -102,13 +111,7 @@ class RespectifyWordpressPlugin {
 		// Settings saved by versions before 0.4.0 become comment health levels, once
 		\Respectify\respectify_migrate_comment_health_settings();
 
-	    // Hook the AJAX handler for logged-in users
-		add_action('wp_ajax_respectify_submit_comment', array($this, 'ajax_submit_comment'));
-		// Hook the AJAX handler for non-logged-in users
-		add_action('wp_ajax_nopriv_respectify_submit_comment', array($this, 'ajax_submit_comment'));
-		// Evaluate every comment WordPress is about to store, AJAX or not: the AJAX handler hands its submission to
-		// WordPress's own comment handling too, so this one filter is where Respectify is called
-		add_filter('preprocess_comment', array($this, 'respectify_preprocess_comment_no_js'));
+		$this->register_comment_submission_hooks();
 		// JS and CSS must be included too
 		add_action('wp_enqueue_scripts', array($this, 'enqueue_scripts_and_styles'));
 
@@ -127,6 +130,77 @@ class RespectifyWordpressPlugin {
 		// server to a specific account AND API key, so a different email or key orphans them.
 		add_action('update_option_respectify_email', array($this, 'clear_article_ids_on_email_change'), 10, 2);
 		add_action('update_option_respectify_api_key_encrypted', array($this, 'clear_article_ids_on_api_key_change'), 10, 2);
+	}
+
+	/**
+	 * Register the hooks through which comments reach Respectify.
+	 */
+	public function register_comment_submission_hooks() {
+		// The AJAX comment form, for logged-in and logged-out visitors
+		add_action('wp_ajax_respectify_submit_comment', array($this, 'ajax_submit_comment'));
+		add_action('wp_ajax_nopriv_respectify_submit_comment', array($this, 'ajax_submit_comment'));
+		// Fired only by wp_handle_comment_submission(), which both comment form paths use: it marks the request as
+		// a public comment form submission, the only kind Respectify evaluates
+		add_action('pre_comment_on_post', array($this, 'mark_comment_form_submission'));
+		// Every comment WordPress stores with wp_new_comment() passes this filter; it evaluates only comment form
+		// submissions, so this one filter is where Respectify is called
+		add_filter('preprocess_comment', array($this, 'respectify_preprocess_comment_no_js'));
+	}
+
+	/**
+	 * The pre_comment_on_post action: WordPress is handling a visitor's comment form submission.
+	 */
+	public function mark_comment_form_submission() {
+		$this->is_handling_comment_form_submission = true;
+	}
+
+	/**
+	 * Whether a comment WordPress is about to store came from the public comment form, and so is Respectify's to
+	 * evaluate, rate limit and check the nonce of. Every other comment is left to WordPress as if the plugin were
+	 * not installed.
+	 *
+	 * The answer comes only from what the server knows about the request, never from the submission: in
+	 * particular not from whether the plugin's nonce is present, or leaving the nonce out of a POST to
+	 * wp-comments-post.php would skip Respectify. A comment is a form submission when either:
+	 *
+	 * - WordPress's comment form handling is running: wp_handle_comment_submission(), which wp-comments-post.php
+	 *   always calls and ajax_submit_comment() calls too, fires pre_comment_on_post (it is fired nowhere else in
+	 *   core) after its post checks and before wp_new_comment(). ajax_submit_comment() also sets the flag itself.
+	 *   Another plugin handing a visitor's submission to wp_handle_comment_submission() is a form submission too.
+	 *   The mark covers that one comment only, so it cannot make a later comment in the same request (an admin
+	 *   reply, say) look like a form submission.
+	 * - The script is wp-comments-post.php. WordPress sets $pagenow from PHP_SELF, the script the web server ran,
+	 *   so any comment stored on that request is a visitor's.
+	 *
+	 * Neither holds for admin replies (admin-ajax.php's replyto-comment, which uses wp_new_comment() directly),
+	 * the REST API (core's endpoint does not even apply preprocess_comment; a REST route that calls
+	 * wp_new_comment() never fires pre_comment_on_post), XML-RPC, pingbacks and trackbacks, WooCommerce reviews
+	 * added by code, and comments other plugins create with wp_new_comment(). A REST, XML-RPC or admin request is
+	 * a POST, so the request method says nothing.
+	 *
+	 * Pingbacks and trackbacks are never form submissions whatever the request: they arrive through xmlrpc.php and
+	 * wp-trackback.php, and wp_handle_comment_submission() always sets the type of a form comment itself, so a
+	 * visitor cannot give a form comment one of those types. (A review WooCommerce types 'review' when it is
+	 * posted through the product page's comment form is a form submission and is evaluated.)
+	 *
+	 * @param array<string, mixed> $commentdata The comment data passed to preprocess_comment.
+	 * @return bool
+	 */
+	private function is_public_comment_form_submission(array $commentdata) {
+		$comment_type = isset($commentdata['comment_type']) && is_string($commentdata['comment_type']) ? $commentdata['comment_type'] : '';
+		if ($comment_type === 'pingback' || $comment_type === 'trackback') {
+			return false;
+		}
+
+		// One submission marks one comment: anything else stored later in the request (by code reacting to the new
+		// comment, say) is judged afresh
+		if ($this->is_handling_comment_form_submission) {
+			$this->is_handling_comment_form_submission = false;
+			return true;
+		}
+
+		global $pagenow;
+		return isset($pagenow) && $pagenow === 'wp-comments-post.php';
 	}
 
     /**
@@ -1228,7 +1302,12 @@ class RespectifyWordpressPlugin {
 			'comment_parent'  => isset($_POST['comment_parent']) ? absint(wp_unslash($_POST['comment_parent'])) : 0,
 		);
 
+		// The plugin's own comment form: Respectify evaluates it, whether or not WordPress's comment handling marks it
+		$this->is_handling_comment_form_submission = true;
 		$comment = wp_handle_comment_submission($comment_submission);
+		// Used up by the comment it marked, or still unused if WordPress refused the submission first: either way
+		// it must not carry over to another comment
+		$this->is_handling_comment_form_submission = false;
 
 		if (is_wp_error($comment)) {
 			\Respectify\respectify_log('Comment submission refused by WordPress: ' . $comment->get_error_code());
@@ -1377,8 +1456,9 @@ class RespectifyWordpressPlugin {
 
 	/**
 	 * The preprocess_comment filter: evaluate a comment WordPress is about to store, from the plain comment form
-	 * (wp-comments-post.php) and from ajax_submit_comment alike. Its name is kept from when it served only the form
-	 * without JavaScript, so code that removes it by name still can.
+	 * (wp-comments-post.php) and from ajax_submit_comment alike. Any other comment (see
+	 * is_public_comment_form_submission()) is returned untouched. Its name is kept from when it served only the
+	 * form without JavaScript, so code that removes it by name still can.
 	 *
 	 * Refused (duplicate, flood, rate limited) or sent-back comments end the request: JSON for AJAX, an error page
 	 * otherwise. A comment to publish is returned for WordPress to store; WordPress then decides its approval
@@ -1388,6 +1468,12 @@ class RespectifyWordpressPlugin {
 	 * @return array<string, mixed> The comment data, with Respectify's evaluation for a comment to publish.
 	 */
 	public function respectify_preprocess_comment_no_js($commentdata) {
+		// Admin replies, REST and XML-RPC comments, pingbacks, trackbacks and comments other code stores are not
+		// Respectify's: returned untouched, with no nonce check, no rate limit and no API call
+		if (!$this->is_public_comment_form_submission($commentdata)) {
+			return $commentdata;
+		}
+
 		\Respectify\respectify_log('Intercepting comment: ' . \Respectify\respectify_comment_log_summary($commentdata));
 
 		// Verify nonce

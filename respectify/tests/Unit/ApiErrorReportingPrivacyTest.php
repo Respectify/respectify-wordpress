@@ -74,6 +74,7 @@ final class ApiErrorReportingPrivacyTest extends TestCase {
     protected function tearDown(): void {
         ini_set('error_log', $this->previous_error_log === false ? '' : $this->previous_error_log);
         $_POST = [];
+        unset($GLOBALS['pagenow']);
     }
 
 
@@ -150,6 +151,8 @@ final class ApiErrorReportingPrivacyTest extends TestCase {
         $echoing_error = new UnauthorizedException('Unauthorized' . self::ECHOED_COMMENT, 401);
         $plugin = $this->createPlugin(new FakeRespectifyClient($echoing_error));
         $_POST['respectify_nonce'] = 'valid-test-nonce';
+        // The comment form without JavaScript posts to wp-comments-post.php, the script Respectify evaluates comments on
+        $GLOBALS['pagenow'] = 'wp-comments-post.php';
 
         $termination = $this->runUntilTerminated(
             static fn () => $plugin->respectify_preprocess_comment_no_js(self::commentData())

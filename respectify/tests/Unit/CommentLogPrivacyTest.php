@@ -90,6 +90,7 @@ final class CommentLogPrivacyTest extends TestCase {
             unlink($this->captured_log_path);
         }
         $_POST = [];
+        unset($GLOBALS['pagenow']);
         unset($_SERVER['REMOTE_ADDR'], $_SERVER['HTTP_USER_AGENT']);
     }
 
@@ -127,6 +128,8 @@ final class CommentLogPrivacyTest extends TestCase {
     public function testPreprocessCommentNoJs_PublishedReply_LogsNoCommentOrCommenterData(): void {
         $plugin = $this->createPlugin(new FakeRespectifyClient(self::cleanMegaCallResult()));
         $_POST['respectify_nonce'] = 'valid-test-nonce';
+        // The comment form without JavaScript posts to wp-comments-post.php, the script Respectify evaluates comments on
+        $GLOBALS['pagenow'] = 'wp-comments-post.php';
 
         $result = $plugin->respectify_preprocess_comment_no_js(self::commentData());
 
@@ -144,6 +147,8 @@ final class CommentLogPrivacyTest extends TestCase {
         );
         $plugin = $this->createPlugin(new FakeRespectifyClient($echoing_error));
         $_POST['respectify_nonce'] = 'valid-test-nonce';
+        // The comment form without JavaScript posts to wp-comments-post.php, the script Respectify evaluates comments on
+        $GLOBALS['pagenow'] = 'wp-comments-post.php';
 
         $termination = $this->runUntilTerminated(
             static fn () => $plugin->respectify_preprocess_comment_no_js(self::commentData())
