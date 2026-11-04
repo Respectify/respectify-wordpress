@@ -54,6 +54,33 @@
 
         $container.show();
 
+        var escape = function(text) {
+            return $('<div>').text(text).html();
+        };
+
+        // The free plan: show how much of the allowance is used, and when it is used up, that moderation has
+        // stopped and where to add credit (the server's URL, already restricted to respectify.ai by the plugin).
+        if (subscription.status === 'free_plan' || subscription.status === 'free_plan_exhausted') {
+            var usage = subscription.free_plan || null;
+            var upgradeLink = subscription.upgrade_url
+                ? ' <a href="' + escape(subscription.upgrade_url) + '" target="_blank" rel="noopener noreferrer">' + escape(respectify_admin_i18n.add_credit || 'Add credit') + '</a>'
+                : '';
+            if (subscription.status === 'free_plan_exhausted') {
+                var exhausted = usage
+                    ? (respectify_admin_i18n.free_plan_exhausted || 'Free plan used up: all %1$s comments used. Respectify has stopped moderating.').replace('%1$s', usage.limit)
+                    : (subscription.plan_name || 'Free plan used up. Respectify has stopped moderating.');
+                $planName.html('<span style="color: #d63638;">●</span> <em>' + escape(exhausted) + '</em>' + upgradeLink);
+                $container.css('border-left', '4px solid #d63638');
+            } else {
+                var used = usage
+                    ? (respectify_admin_i18n.free_plan_usage || 'Free plan: %1$s of %2$s comments used.').replace('%1$s', usage.used).replace('%2$s', usage.limit)
+                    : (subscription.plan_name || 'Free plan');
+                $planName.html('<span style="color: #46b450;">●</span> ' + escape(used) + upgradeLink);
+                $container.css('border-left', '4px solid #46b450');
+            }
+            return;
+        }
+
         // plan_name from the server already carries the balance, e.g. "Credit Balance: $12.34"
         // (or "Internal Unlimited"). Show it directly; flag a depleted balance in red.
         if (subscription.active && subscription.plan_name) {

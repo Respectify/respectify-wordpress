@@ -10,6 +10,42 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 require_once plugin_dir_path(__FILE__) . '../includes/respectify-utils.php';
 
+// Admin notice while the account's free comments are used up: Respectify has stopped moderating and comments are
+// going through under WordPress's own settings. It cannot be dismissed; it goes when the account is active again
+// (the next successful evaluation, or a credentials test that finds the account active).
+add_action('admin_notices', 'respectify_admin_free_allowance_notice');
+function respectify_admin_free_allowance_notice() {
+    // Only show to users who can manage options
+    if (!current_user_can('manage_options')) {
+        return;
+    }
+
+    $state = \Respectify\respectify_get_free_allowance_exhausted();
+    if (!$state) {
+        return;
+    }
+
+    $settings_url = admin_url('options-general.php?page=respectify');
+    ?>
+    <div class="notice notice-warning respectify-free-allowance-notice">
+        <p>
+            <strong><?php esc_html_e('Respectify has stopped moderating comments.', 'respectify'); ?></strong>
+            <?php esc_html_e('This account\'s free comments are all used up. New comments are published or held according to your WordPress Discussion settings, with no Respectify check. Add credit to continue, with the same API key.', 'respectify'); ?>
+        </p>
+        <?php if ($state['since'] !== '') : ?>
+        <p>
+            <strong><?php esc_html_e('Since:', 'respectify'); ?></strong>
+            <?php echo esc_html($state['since']); ?>
+        </p>
+        <?php endif; ?>
+        <p>
+            <a href="<?php echo esc_url($state['upgrade_url']); ?>" class="button button-primary" target="_blank" rel="noopener noreferrer"><?php esc_html_e('Add credit', 'respectify'); ?></a>
+            <a href="<?php echo esc_url($settings_url); ?>" class="button"><?php esc_html_e('Check Settings', 'respectify'); ?></a>
+        </p>
+    </div>
+    <?php
+}
+
 // Admin notice for API errors
 add_action('admin_notices', 'respectify_admin_api_error_notice');
 function respectify_admin_api_error_notice() {
@@ -590,6 +626,11 @@ function respectify_enqueue_admin_scripts($hook_suffix) {
         'success_no_message' => '✅ ' . __('Success, but no message provided. Try using Respectify but if you get errors, contact Support.', 'respectify'),
         'error_prefix' => '❌ ' . __('An error occurred: ', 'respectify'),
         'fixing' => __('Applying fix...', 'respectify'),
+        'add_credit' => __('Add credit', 'respectify'),
+        /* translators: 1: comments used, 2: the free plan's comment limit */
+        'free_plan_usage' => __('Free plan: %1$s of %2$s comments used.', 'respectify'),
+        /* translators: 1: the free plan's comment limit */
+        'free_plan_exhausted' => __('Free plan used up: all %1$s comments used. Respectify has stopped moderating.', 'respectify'),
     ));
 
     wp_localize_script('respectify-admin-js', 'respectify_ajax_object', array(
@@ -684,16 +725,36 @@ function respectify_test_credentials() {
             }
 
             // Prepare account status data for JS. Respectify is credit-based: there is no
-            // per-feature plan gating, so allowed_endpoints is no longer sent or used.
+            // per-feature plan gating, so allowed_endpoints is no longer sent or used. A free-plan
+            // account has status free_plan (so many of its comments used) or free_plan_exhausted.
+            $status = is_string($userCheckResponse->status) ? $userCheckResponse->status : '';
+            $is_free_plan = $status === 'free_plan' || $status === 'free_plan_exhausted';
+            $upgrade_url = \Respectify\respectify_safe_upgrade_url(null);
             $subscription_data = array(
                 'active' => $userCheckResponse->active,
+                'status' => $status,
                 'plan_name' => $userCheckResponse->planName,
+                'free_plan' => $is_free_plan ? \Respectify\respectify_parse_free_plan_usage($userCheckResponse->planName) : null,
+                'upgrade_url' => $is_free_plan ? $upgrade_url : null,
             );
 
-            // "active" means the account has usable credit (a positive balance).
+            // "active" means the account has usable credit (a positive balance, or free comments left).
             $has_credit = $subscription_data['active'] && !empty($subscription_data['plan_name']);
 
-            if ($has_credit) {
+            // The persistent "moderation has stopped" notice follows what the account says now
+            if ($userCheckResponse->active) {
+                \Respectify\respectify_clear_free_allowance_exhausted();
+            } elseif ($status === 'free_plan_exhausted') {
+                \Respectify\respectify_record_free_allowance_exhausted($upgrade_url);
+            }
+
+            if ($status === 'free_plan_exhausted') {
+                $message = '⚠️ ' . sprintf(
+                    /* translators: %s: URL to billing page */
+                    __('Authorization successful, but this account\'s free comments are all used up, so Respectify has stopped moderating. <a href="%s" target="_blank" rel="noopener noreferrer">Add credit</a> to continue with the same API key.<br>Click Save Changes to save this email and API key.', 'respectify'),
+                    esc_url($upgrade_url)
+                );
+            } elseif ($has_credit) {
                 $message = '✅ ' . __('Authorization successful - click Save Changes, and then you\'re good to go!', 'respectify') . $which_client;
             } else {
                 // Auth works but the account has no credit - prompt to add funds.
