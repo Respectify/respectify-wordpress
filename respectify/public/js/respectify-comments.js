@@ -3,6 +3,10 @@
         // Track submission state to prevent double-submits
         var isSubmitting = false;
 
+        // The revision token the server issued with the last "please revise" feedback (free plan only). Sent back
+        // with the revised comment so it counts as a revision, not a new comment. Lives only in this page.
+        var revisionToken = null;
+
         $('#commentform').on('submit', function(event) {
             event.preventDefault();
 
@@ -19,7 +23,8 @@
                 comment_post_ID: form.find('input[name="comment_post_ID"]').val(),
                 comment_content: form.find('textarea[name="comment"]').val(),
                 comment_parent: form.find('input[name="comment_parent"]').val(),
-                respectify_nonce: form.find('input[name="respectify_nonce"]').val()
+                respectify_nonce: form.find('input[name="respectify_nonce"]').val(),
+                respectify_revision_token: revisionToken || ''
             };
 
             // Get user info regardless of login status
@@ -48,6 +53,8 @@
                     loadingMessage.remove();
 
                     if (response.success) {
+                        // This comment is done with, published or held: the next one is new
+                        revisionToken = null;
                         // Reset the form
                         form[0].reset();
                         // Display success message
@@ -71,6 +78,10 @@
                     } else {
                         // Display error message (e.g., revision requested)
                         var message = response.data.message || respectify_comments_i18n.error_occurred;
+                        // A revision request on the free plan carries the token to send back with the revision
+                        if (response.data && typeof response.data.revision_token === 'string') {
+                            revisionToken = response.data.revision_token;
+                        }
                         var errorMessage = $('<div class="respectify-message respectify-error">' + message + '</div>');
                         form.before(errorMessage);
                         // Allow resubmission after user revises their comment

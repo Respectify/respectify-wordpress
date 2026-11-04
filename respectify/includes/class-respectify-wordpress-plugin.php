@@ -1,6 +1,8 @@
 <?php
 namespace Respectify;
 use RespectifyScoper\Respectify\RespectifyClientAsync;
+use RespectifyScoper\Respectify\Exceptions\FreeAllowanceExhaustedException;
+use RespectifyScoper\Respectify\Exceptions\RevisionLimitReachedException;
 use RespectifyScoper\Respectify\Schemas\CommentScore;
 use RespectifyScoper\Respectify\Schemas\MegaCallResult;
 use RespectifyScoper\Respectify\Schemas\DogwhistleResult;
@@ -525,9 +527,11 @@ class RespectifyWordpressPlugin {
 	 * @param string|null $reply_to_comment_text The text of the comment being replied to
 	 * @param string|null $author_name The name of the comment author
 	 * @param string|null $author_email The email of the comment author
+	 * @param string|null $revision_token For a revised comment, the revision token the previous evaluation returned
+	 *     (see respectify_posted_revision_token()), so a free-plan account is not charged a second free comment
 	 * @return MegaCallResult The evaluated information for the comment
 	 */
-	public function evaluate_comment($respectify_article_id, $comment_text, $reply_to_comment_text = null, $author_name = null, $author_email = null) {
+	public function evaluate_comment($respectify_article_id, $comment_text, $reply_to_comment_text = null, $author_name = null, $author_email = null, $revision_token = null) {
 		\Respectify\respectify_log('Evaluating comment: article id: ' . $respectify_article_id . ', comment length: ' . strlen($comment_text) . ', has reply-to: ' . (empty($reply_to_comment_text) ? 'no' : 'yes'));
 
         // Prepend author information to the comment text - email addresses can be used for spam, for example
@@ -619,8 +623,10 @@ class RespectifyWordpressPlugin {
             sensitiveTopics: $sensitive_topics,
             dogwhistleExamples: $dogwhistle_examples,
             // Every comment health level, on every call: nothing is stored per API key. Only used with commentscore.
-            tolerances: \Respectify\respectify_build_comment_health_tolerances()
-        ); 
+            tolerances: \Respectify\respectify_build_comment_health_tolerances(),
+            // Ties a revision to the comment it revises, for the free plan's count. Null for a new comment.
+            revisionToken: $revision_token
+        );
         $caughtException = null;
 
 		$res = null;
@@ -719,10 +725,7 @@ class RespectifyWordpressPlugin {
 				$article_id = $this->get_respectify_article_id($post_id);
 			} catch (\Exception $e) {
 				\Respectify\respectify_log('Exception getting article ID: ' . \Respectify\respectify_describe_exception($e));
-				// Handle API error: notify admin, hold comment for moderation
-				$held_comment = \Respectify\respectify_handle_api_error($e, $commentdata);
-				wp_insert_comment($held_comment);
-				return new \WP_Error('api_error', \Respectify\respectify_get_commenter_error_message());
+				return $this->handle_evaluation_failure($e, $commentdata);
 			}
 
 			if (!$article_id) {
@@ -763,8 +766,12 @@ class RespectifyWordpressPlugin {
 		$author_name = isset($commentdata['comment_author']) ? sanitize_text_field(wp_unslash($commentdata['comment_author'])) : null;
 		$author_email = isset($commentdata['comment_author_email']) ? sanitize_email(wp_unslash($commentdata['comment_author_email'])) : null;
 
+		// A revised comment comes back with the revision token its previous evaluation issued (free plan only),
+		// read straight from the request: the plugin never stores it
+		$revision_token = \Respectify\respectify_posted_revision_token();
+
 		// Log evaluation attempt
-		\Respectify\respectify_log('Evaluating comment with Respectify API...');
+		\Respectify\respectify_log('Evaluating comment with Respectify API...' . ($revision_token !== null ? ' (a revision)' : ''));
 
 		// Evaluate the comment. If the cached article context is stale - e.g. it was created
 		// under a previous API key, so the server no longer resolves it - regenerate it once
@@ -773,7 +780,7 @@ class RespectifyWordpressPlugin {
 		// errors, where regenerating would not help and would waste a paid initTopic call),
 		// and we re-cache the fresh ID so subsequent comments reuse it.
 		try {
-			$evaluation = $this->evaluate_comment($article_id, $comment_text, $reply_to_comment_text, $author_name, $author_email);
+			$evaluation = $this->evaluate_comment($article_id, $comment_text, $reply_to_comment_text, $author_name, $author_email, $revision_token);
 		} catch (\Exception $e) {
 			if ($article_id && \Respectify\respectify_is_article_context_not_found($e)) {
 				\Respectify\respectify_log('Article context not found - regenerating once and retrying');
@@ -781,20 +788,20 @@ class RespectifyWordpressPlugin {
 				try {
 					// Regenerates with the current credentials and re-caches in post meta.
 					$article_id = $this->get_respectify_article_id($post_id);
-					$evaluation = $this->evaluate_comment($article_id, $comment_text, $reply_to_comment_text, $author_name, $author_email);
+					$evaluation = $this->evaluate_comment($article_id, $comment_text, $reply_to_comment_text, $author_name, $author_email, $revision_token);
 				} catch (\Exception $retry_e) {
 					\Respectify\respectify_log('Retry after regenerating article context failed: ' . \Respectify\respectify_describe_exception($retry_e));
-					$held_comment = \Respectify\respectify_handle_api_error($retry_e, $commentdata);
-					wp_insert_comment($held_comment);
-					return new \WP_Error('api_error', \Respectify\respectify_get_commenter_error_message());
+					return $this->handle_evaluation_failure($retry_e, $commentdata);
 				}
 			} else {
 				\Respectify\respectify_log('Exception evaluating comment: ' . \Respectify\respectify_describe_exception($e));
-				// Handle API error: notify admin, hold comment for moderation
-				$held_comment = \Respectify\respectify_handle_api_error($e, $commentdata);
-				wp_insert_comment($held_comment);
-				return new \WP_Error('api_error', \Respectify\respectify_get_commenter_error_message());
+				return $this->handle_evaluation_failure($e, $commentdata);
 			}
+		}
+
+		// The account is moderating: if it had run out of free comments, it has credit again
+		if ($evaluation instanceof MegaCallResult) {
+			\Respectify\respectify_clear_free_allowance_exhausted();
 		}
 
 		if (is_wp_error($evaluation)) {
@@ -867,7 +874,14 @@ class RespectifyWordpressPlugin {
 					'respectify_health' => $this->get_health_summary($evaluation),
 					'respectify_evaluated_at' => current_time('mysql')
 				);
-				return new \WP_Error(\Respectify\ACTION_REVISE, '<div class="respectify-feedback">' . $feedback_html . \Respectify\respectify_get_branding_footer() . '</div>');
+				// On the free plan the API issued a revision token for this comment: it travels to the browser
+				// with the feedback and comes back with the revision (see respectify_posted_revision_token()),
+				// so the revision is not counted as a new comment. Paid accounts get none.
+				$error_data = array();
+				if ($evaluation->getRevisionToken() !== null) {
+					$error_data['revision_token'] = $evaluation->getRevisionToken();
+				}
+				return new \WP_Error(\Respectify\ACTION_REVISE, '<div class="respectify-feedback">' . $feedback_html . \Respectify\respectify_get_branding_footer() . '</div>', $error_data);
 			} elseif ($action === \Respectify\ACTION_DELETE) {
 				// Comment is rejected - we will NOT store it in the database
 				// Instead, we return a WP_Error which will be caught by the AJAX handler
@@ -891,6 +905,57 @@ class RespectifyWordpressPlugin {
 				return new \WP_Error(\Respectify\ACTION_DELETE, '<div class="respectify-feedback">' . $feedback_html . \Respectify\respectify_get_branding_footer() . '</div>');
 			}
 		}
+	}
+
+	/**
+	 * Decide what happens to a comment the API could not evaluate.
+	 *
+	 * - The account's free comments are used up (FreeAllowanceExhaustedException): Respectify has stopped
+	 *   moderating, so the comment goes through exactly as submitted for WordPress to apply the site's own
+	 *   comment settings. The commenter sees no error; the site owner gets a persistent notice and an email.
+	 * - The free plan will not assess this comment again (RevisionLimitReachedException, after the original and
+	 *   four revisions): the comment is held for the moderators and the commenter is thanked, not shown an error.
+	 * - Anything else (rate limited, no credit, server or network error): as before, the comment is held for
+	 *   moderation, the site owner is told, and the commenter is told it could not be processed.
+	 *
+	 * @param \Throwable $e What the evaluation failed with.
+	 * @param array<string, mixed> $commentdata The comment data.
+	 * @return array<string, mixed>|\WP_Error The comment data for WordPress to store, or how the request ends.
+	 */
+	private function handle_evaluation_failure(\Throwable $e, array $commentdata) {
+		if ($e instanceof FreeAllowanceExhaustedException) {
+			return \Respectify\respectify_handle_free_allowance_exhausted($e, $commentdata);
+		}
+
+		if ($e instanceof RevisionLimitReachedException) {
+			\Respectify\respectify_log('Revision limit reached - holding the comment for the moderators');
+			$held_comment = \Respectify\respectify_hold_comment_for_review($commentdata, 'revision_limit');
+			$comment_id = wp_insert_comment($held_comment);
+			return new \WP_Error(
+				\Respectify\COMMENT_HELD_FOR_REVIEW,
+				\Respectify\respectify_get_held_for_review_message(),
+				array('comment_id' => (int) $comment_id)
+			);
+		}
+
+		// Handle API error: notify admin, hold comment for moderation
+		$held_comment = \Respectify\respectify_handle_api_error($e, $commentdata);
+		wp_insert_comment($held_comment);
+		return new \WP_Error('api_error', \Respectify\respectify_get_commenter_error_message());
+	}
+
+	/**
+	 * The revision token a sent-back comment's WP_Error carries for the browser, if any.
+	 *
+	 * @param \WP_Error $result The result of intercept_comment().
+	 * @return string|null The token, or null.
+	 */
+	private function revision_token_from_error(\WP_Error $result) {
+		$error_data = $result->get_error_data();
+		if (is_array($error_data) && isset($error_data['revision_token']) && is_string($error_data['revision_token'])) {
+			return $error_data['revision_token'];
+		}
+		return null;
 	}
 
 	/**
@@ -1496,12 +1561,38 @@ class RespectifyWordpressPlugin {
 		if (is_wp_error($result)) {
 			\Respectify\respectify_log('Comment rejected: ' . $result->get_error_code());
 
+			// Held for the moderators because the free plan will not assess it again: already stored as pending,
+			// and not an error for the commenter, so the request ends the way an accepted comment's does
+			if ($result->get_error_code() === \Respectify\COMMENT_HELD_FOR_REVIEW) {
+				$held_data = $result->get_error_data();
+				if (wp_doing_ajax()) {
+					wp_send_json_success([
+						'message'     => $result->get_error_message(),
+						'comment_id'  => is_array($held_data) ? (int) ($held_data['comment_id'] ?? 0) : 0,
+						'is_approved' => false,
+					]);
+					return $commentdata;
+				}
+				wp_die(
+					'<p>' . $result->get_error_message() . '</p>',
+					esc_html__('Comment received', 'respectify'),
+					array('response' => 200, 'back_link' => true)
+				);
+			}
+
+			$revision_token = $this->revision_token_from_error($result);
+
 			if (wp_doing_ajax()) {
-				// The shape the front-end script shows: data.message, here the escaped feedback HTML
-				wp_send_json_error([
+				// The shape the front-end script shows: data.message, here the escaped feedback HTML. The revision
+				// token, when there is one, is sent back by the script with the revised comment.
+				$payload = [
 					'message' => $result->get_error_message(),
 					'data'    => $result->get_error_data(),
-				]);
+				];
+				if ($revision_token !== null) {
+					$payload['revision_token'] = $revision_token;
+				}
+				wp_send_json_error($payload);
 				return $commentdata;
 			}
 
@@ -1516,11 +1607,7 @@ class RespectifyWordpressPlugin {
 				<div class="respectify-message respectify-error">
 					' . $result->get_error_message() . '
 				</div>
-				<div class="respectify-comment-text">
-					<p>' . esc_html__('Your comment:', 'respectify') . '</p>
-					<blockquote>' . esc_html($commentdata['comment_content']) . '</blockquote>
-					<p>' . esc_html__('Please use your browser\'s back button to return to the previous page and revise your comment.', 'respectify') . '</p>
-				</div>
+				' . $this->no_js_revision_form_html($commentdata, $revision_token) . '
 			</body>
 			</html>';
 
@@ -1531,6 +1618,45 @@ class RespectifyWordpressPlugin {
 		\Respectify\respectify_log('Comment allowed: ' . \Respectify\respectify_comment_log_summary($result));
 		// Return processed comment data
 		return $result;
+	}
+
+	/**
+	 * The part of the no-JavaScript feedback page where the commenter revises and resubmits.
+	 *
+	 * The comment form without JavaScript posts to wp-comments-post.php, so the feedback page carries a form that
+	 * posts there again: the comment to edit, the same post, parent and commenter details as hidden fields, this
+	 * plugin's nonce, and the revision token (free plan) as a hidden field so the revision is not counted as a new
+	 * comment. Every value shown comes from the commenter's own submission and is escaped.
+	 *
+	 * @param array<string, mixed> $commentdata The comment as submitted (slashed, as WordPress passes it).
+	 * @param string|null $revision_token The token the evaluation returned, or null.
+	 * @return string HTML.
+	 */
+	private function no_js_revision_form_html(array $commentdata, $revision_token) {
+		$hidden_fields = array(
+			'comment_post_ID' => (string) absint($commentdata['comment_post_ID'] ?? 0),
+			'comment_parent'  => (string) absint($commentdata['comment_parent'] ?? 0),
+			'author'          => sanitize_text_field(wp_unslash((string) ($commentdata['comment_author'] ?? ''))),
+			'email'           => sanitize_email(wp_unslash((string) ($commentdata['comment_author_email'] ?? ''))),
+			'url'             => esc_url_raw(wp_unslash((string) ($commentdata['comment_author_url'] ?? ''))),
+		);
+		if ($revision_token !== null) {
+			$hidden_fields[\Respectify\REVISION_TOKEN_FIELD] = $revision_token;
+		}
+
+		$html = '<div class="respectify-comment-text">
+					<form class="respectify-revision-form" method="post" action="' . esc_url(site_url('/wp-comments-post.php')) . '">
+						<p><label for="respectify-revised-comment">' . esc_html__('Your comment:', 'respectify') . '</label></p>
+						<p><textarea id="respectify-revised-comment" name="comment" rows="8" cols="60" required>' . esc_textarea(wp_unslash((string) ($commentdata['comment_content'] ?? ''))) . '</textarea></p>';
+		foreach ($hidden_fields as $name => $value) {
+			$html .= '<input type="hidden" name="' . esc_attr($name) . '" value="' . esc_attr($value) . '" />';
+		}
+		$html .= wp_nonce_field('respectify_submit_comment', 'respectify_nonce', false, false);
+		$html .= '<p><button type="submit">' . esc_html__('Submit revised comment', 'respectify') . '</button></p>
+					</form>
+					<p>' . esc_html__('Or use your browser\'s back button to return to the previous page.', 'respectify') . '</p>
+				</div>';
+		return $html;
 	}
 
 	/**
