@@ -4,12 +4,15 @@ namespace Respectify;
 use RespectifyScoper\Respectify\RespectifyClientAsync;
 use RespectifyScoper\Respectify\Exceptions\ArticleContextNotFoundException;
 use RespectifyScoper\Respectify\Exceptions\BadRequestException;
+use RespectifyScoper\Respectify\Exceptions\FreeAllowanceExhaustedException;
 use RespectifyScoper\Respectify\Exceptions\JsonDecodingException;
 use RespectifyScoper\Respectify\Exceptions\PaymentRequiredException;
+use RespectifyScoper\Respectify\Exceptions\RateLimitedException;
 use RespectifyScoper\Respectify\Exceptions\RespectifyException;
 use RespectifyScoper\Respectify\Exceptions\ServerException;
 use RespectifyScoper\Respectify\Exceptions\UnauthorizedException;
 use RespectifyScoper\Respectify\Exceptions\UnsupportedMediaTypeException;
+use RespectifyScoper\Respectify\Revision\RevisionToken;
 
 if (!function_exists('wp_salt')) {
     require_once(ABSPATH . 'wp-includes/pluggable.php');
@@ -250,9 +253,10 @@ function respectify_get_commenter_error_message() {
  * class and code, which never carry user content. tests/Unit/ApiErrorReportingPrivacyTest.php enforces this.
  *
  * @param \Throwable $e The caught exception.
- * @return array{message: string, error_type: string, status_code: int|null} A translated, actionable
- *     explanation that already names the error type and status; the short exception class name; and the HTTP
- *     status, when the failure came from an HTTP response.
+ * @return array{message: string, error_type: string, status_code: int|null, consequence?: string} A translated,
+ *     actionable explanation that already names the error type and status; the short exception class name; and
+ *     the HTTP status, when the failure came from an HTTP response. Callers may add a consequence line for the
+ *     notification email (see respectify_notify_admin_of_error()).
  */
 function respectify_describe_api_error(\Throwable $e) {
     $class_name = get_class($e);
@@ -266,6 +270,15 @@ function respectify_describe_api_error(\Throwable $e) {
     // exception is a RespectifyException.
     if ($e instanceof ArticleContextNotFoundException) {
         $explanation = __('Respectify could not find the article context for this post, even after creating a new one. Check that the email address and API key in Respectify settings are correct; if they are, this is usually temporary.', 'respectify');
+    } elseif ($e instanceof FreeAllowanceExhaustedException) {
+        // The library only ever returns an https URL on respectify.ai here, and it is checked again before use
+        $explanation = sprintf(
+            /* translators: %s: URL of the Respectify billing page */
+            __('Respectify has stopped moderating comments: this account\'s free comments are all used up. Comments are going through under your site\'s normal WordPress comment settings, without a Respectify check. Add credit to continue, with the same API key: %s', 'respectify'),
+            respectify_safe_upgrade_url($e->getUpgradeUrl())
+        );
+    } elseif ($e instanceof RateLimitedException) {
+        $explanation = __('Respectify is receiving requests from this site faster than the account\'s plan allows (free plan keys may make 30 requests a minute). This is temporary; if it keeps happening, add credit in the Respectify dashboard.', 'respectify');
     } elseif ($e instanceof UnauthorizedException) {
         $explanation = __('Respectify rejected the email address or API key. Check them in Respectify settings and use Test to confirm they work.', 'respectify');
     } elseif ($e instanceof PaymentRequiredException) {
@@ -345,8 +358,9 @@ function respectify_clear_api_error() {
  * Send a rate-limited email to the admin about an API error.
  * Only sends one email per day to avoid spamming.
  *
- * @param array{message: string, error_type: string, status_code: int|null} $error_description From
- *     respectify_describe_api_error(); never a raw exception message, which can carry comment text.
+ * @param array{message: string, error_type: string, status_code: int|null, consequence?: string} $error_description From
+ *     respectify_describe_api_error(); never a raw exception message, which can carry comment text. The optional
+ *     consequence replaces the default note that comments are being held for moderation.
  * @return bool Whether the email was sent.
  */
 function respectify_notify_admin_of_error($error_description) {
@@ -375,7 +389,7 @@ What to do:
 2. Check your account and credit in the Respectify dashboard: https://respectify.ai/dashboard
 3. If the problem persists, contact Respectify support and quote the error type above
 
-Note: Comments that couldn\'t be processed are being held for manual moderation.
+Note: %4$s
 
 This is an automated message. You will only receive one notification per day.
 
@@ -383,7 +397,8 @@ This is an automated message. You will only receive one notification per day.
 Respectify WordPress Plugin', 'respectify'),
         $site_name,
         $error_description['message'],
-        $settings_url
+        $settings_url,
+        $error_description['consequence'] ?? __('Comments that couldn\'t be processed are being held for manual moderation.', 'respectify')
     );
 
     $sent = wp_mail($admin_email, $subject, $body);
@@ -428,6 +443,154 @@ function respectify_handle_api_error(\Throwable $api_error, $commentdata) {
     ];
 
     return $commentdata;
+}
+
+/**
+ * Hold a comment for the moderators without reporting an error: it is inserted as pending, with why it was held.
+ *
+ * Used when the free plan will not assess a comment again (the commenter has revised it as many times as the
+ * plan allows). Unlike respectify_handle_api_error(), nothing is wrong, so the admin is not emailed and no
+ * error notice is stored.
+ *
+ * @param array $commentdata The comment data.
+ * @param string $reason A short identifier for the comment's meta, eg 'revision_limit'. Never comment text.
+ * @return array The comment data, held for moderation.
+ */
+function respectify_hold_comment_for_review($commentdata, $reason) {
+    $commentdata['comment_approved'] = 0;
+    $commentdata['comment_type'] = '';
+    $commentdata['comment_meta'] = [
+        'respectify_held_reason' => $reason,
+        'respectify_held_at' => current_time('mysql')
+    ];
+    return $commentdata;
+}
+
+/**
+ * What a commenter is told when their comment has been held for the moderators. Friendly, not an error.
+ *
+ * @return string Escaped text.
+ */
+function respectify_get_held_for_review_message() {
+    return esc_html__('Thanks, your comment has been sent to the moderators for review.', 'respectify');
+}
+
+/**
+ * An upgrade URL that is safe to link the site owner to: https, on respectify.ai, or the known billing page.
+ *
+ * The library already restricts FreeAllowanceExhaustedException::getUpgradeUrl() this way; this guards the
+ * stored copy too, so an option written by anything else can never turn the admin notice into a phishing link.
+ *
+ * @param mixed $url The candidate URL.
+ * @return string The URL to use.
+ */
+function respectify_safe_upgrade_url($url) {
+    if (is_string($url) && preg_match('#^https://(?:[a-z0-9-]+\.)*respectify\.ai(?:/[A-Za-z0-9_\-./]{0,200})?\z#', $url) === 1) {
+        return $url;
+    }
+    return FREE_PLAN_DEFAULT_UPGRADE_URL;
+}
+
+/**
+ * Respectify has stopped moderating because the account's free comments are used up: let the comment through,
+ * and tell the site owner.
+ *
+ * The notice stays until respectify_clear_free_allowance_exhausted() (a successful evaluation, or a credentials
+ * test that finds the account active); the email is rate limited like every error email.
+ *
+ * @param FreeAllowanceExhaustedException $e The exception the API call failed with.
+ * @param array $commentdata The comment data.
+ * @return array The comment data, exactly as received, for WordPress to apply its own comment settings to.
+ */
+function respectify_handle_free_allowance_exhausted(FreeAllowanceExhaustedException $e, $commentdata) {
+    $upgrade_url = respectify_safe_upgrade_url($e->getUpgradeUrl());
+    respectify_log('Free comment allowance used up: letting the comment through unmoderated');
+
+    respectify_record_free_allowance_exhausted($upgrade_url);
+
+    $error_description = respectify_describe_api_error($e);
+    $error_description['consequence'] = __('Comments are NOT being held: they are published or held according to your WordPress Discussion settings, with no Respectify check, until credit is added.', 'respectify');
+    respectify_notify_admin_of_error($error_description);
+
+    return $commentdata;
+}
+
+/**
+ * Remember that the account's free comments are used up, for the admin notice and the settings page.
+ *
+ * @param string $upgrade_url Where credit is added; passed through respectify_safe_upgrade_url().
+ */
+function respectify_record_free_allowance_exhausted($upgrade_url) {
+    $existing = get_option(OPTION_FREE_ALLOWANCE_EXHAUSTED, false);
+    update_option(OPTION_FREE_ALLOWANCE_EXHAUSTED, [
+        'upgrade_url' => respectify_safe_upgrade_url($upgrade_url),
+        // Keep the time it was first noticed
+        'since' => is_array($existing) && isset($existing['since']) ? $existing['since'] : current_time('mysql'),
+    ], false);
+}
+
+/**
+ * Whether Respectify has stopped moderating because the free comments are used up, and where to add credit.
+ *
+ * @return array{upgrade_url: string, since: string}|false The state, or false when the account is fine.
+ */
+function respectify_get_free_allowance_exhausted() {
+    $state = get_option(OPTION_FREE_ALLOWANCE_EXHAUSTED, false);
+    if (!is_array($state)) {
+        return false;
+    }
+    return [
+        'upgrade_url' => respectify_safe_upgrade_url($state['upgrade_url'] ?? null),
+        'since' => isset($state['since']) && is_string($state['since']) ? $state['since'] : '',
+    ];
+}
+
+/**
+ * The account is moderating again (an evaluation succeeded, or a credentials test found it active): drop the
+ * notice. Cheap when there is nothing to clear, so it can run on every successful evaluation.
+ */
+function respectify_clear_free_allowance_exhausted() {
+    if (get_option(OPTION_FREE_ALLOWANCE_EXHAUSTED, false) !== false) {
+        delete_option(OPTION_FREE_ALLOWANCE_EXHAUSTED);
+        respectify_log('Free comment allowance notice cleared: the account is moderating again');
+    }
+}
+
+/**
+ * The revision token the commenter's browser sent back with a revised comment, if it sent a well-formed one.
+ *
+ * The token came from the API with the previous assessment of this comment and was handed to the browser in
+ * the revision feedback; it is never stored by the plugin. Anything that is not shaped like a token is ignored
+ * (the comment is then assessed as a new one), so a tampered field can never reach the API or an error page.
+ *
+ * @return string|null The token, or null.
+ */
+function respectify_posted_revision_token() {
+    if (!isset($_POST[REVISION_TOKEN_FIELD]) || !is_string($_POST[REVISION_TOKEN_FIELD])) {
+        return null;
+    }
+    $token = sanitize_text_field(wp_unslash($_POST[REVISION_TOKEN_FIELD]));
+    return RevisionToken::isWellFormed($token) ? $token : null;
+}
+
+/**
+ * Read the comments used and the limit out of a free-plan usercheck plan name such as
+ * "Free plan: 37 of 200 comments used" or "Free plan used up: all 200 comments used. Add credit to continue."
+ *
+ * @param string|null $plan_name The usercheck response's plan name.
+ * @return array{used: int, limit: int}|null The counts, or null when the text is not in a known shape.
+ */
+function respectify_parse_free_plan_usage($plan_name) {
+    if (!is_string($plan_name)) {
+        return null;
+    }
+    if (preg_match('/\b(\d{1,9}) of (\d{1,9}) comments\b/', $plan_name, $m) === 1) {
+        return ['used' => (int) $m[1], 'limit' => (int) $m[2]];
+    }
+    if (preg_match('/\ball (\d{1,9}) comments\b/', $plan_name, $m) === 1) {
+        return ['used' => (int) $m[1], 'limit' => (int) $m[1]];
+    }
+    return null;
 }
 
 /**

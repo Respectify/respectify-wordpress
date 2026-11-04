@@ -6,9 +6,21 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit; // Exit if accessed directly
 }
 
-const RESPECTIFY_VERSION = '0.4.2';
+const RESPECTIFY_VERSION = '0.5.0';
 
 const OPTION_EMAIL = 'respectify_email';
+// Set while the account's free comments are used up and Respectify has stopped moderating: comments go through under
+// WordPress's own settings and the site owner sees a persistent notice with the upgrade link. An array of
+// upgrade_url and since; absent when the account is fine. Cleared by the next successful evaluation, or by a
+// credentials test that shows the account active again. Deliberately an option, not a transient: it must not expire.
+const OPTION_FREE_ALLOWANCE_EXHAUSTED = 'respectify_free_allowance_exhausted';
+// Where credit is added when the server does not say (it always should)
+const FREE_PLAN_DEFAULT_UPGRADE_URL = 'https://respectify.ai/dashboard/billing';
+// The form field (and AJAX field) that carries a revision token back from the commenter's browser. Never persisted.
+const REVISION_TOKEN_FIELD = 'respectify_revision_token';
+// WP_Error code for a comment held for the moderators because the free plan will not assess it again. Not an error
+// for the commenter: the request ends with a thank-you, not an error message.
+const COMMENT_HELD_FOR_REVIEW = 'respectify_held_for_review';
 const OPTION_API_KEY_ENCRYPTED = 'respectify_api_key_encrypted';
 const OPTION_SPAM_HANDLING = 'respectify_spam_handling';
 // Before 0.4.0: minimum score, per-check checkboxes and toxicity threshold. Read only to migrate it to OPTION_TOLERANCES.
