@@ -28,6 +28,9 @@ final class FakeRespectifyClient extends RespectifyClientAsync {
     /** @var array<int, string> Article text sent to initTopicFromText, in call order. */
     public array $init_topic_texts = [];
 
+    /** @var array<int, string|null> The revision token passed to megacall, in call order. */
+    public array $megacall_revision_tokens = [];
+
 
     /**
      * The parent constructor is deliberately not called: it would build a real HTTP client.
@@ -56,11 +59,13 @@ final class FakeRespectifyClient extends RespectifyClientAsync {
         $replyToComment = null,
         $sensitiveTopics = null,
         $dogwhistleExamples = null,
-        $tolerances = null
+        $tolerances = null,
+        $revisionToken = null
     ): PromiseInterface {
         $this->megacall_comments[] = $comment;
         $this->megacall_services[] = $services;
         $this->megacall_tolerances[] = $tolerances;
+        $this->megacall_revision_tokens[] = $revisionToken;
         return self::settle($this->megacall_outcome);
     }
 

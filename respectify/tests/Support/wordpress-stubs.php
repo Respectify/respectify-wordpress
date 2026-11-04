@@ -76,6 +76,15 @@ function add_option(string $option, mixed $value = '', string $deprecated = '', 
 }
 
 
+function delete_option(string $option): bool {
+    if (!array_key_exists($option, WordPressStubState::$options)) {
+        return false;
+    }
+    unset(WordPressStubState::$options[$option]);
+    return true;
+}
+
+
 function add_comment_meta(int $comment_id, string $meta_key, mixed $meta_value, bool $unique = false): int|false {
     WordPressStubState::$comment_meta[$comment_id][$meta_key] = $meta_value;
     return 1;
@@ -375,6 +384,25 @@ function checked(mixed $checked, mixed $current = true, bool $display = true): s
 
 function esc_attr(string $text): string {
     return htmlspecialchars($text, ENT_QUOTES, 'UTF-8');
+}
+
+
+function esc_textarea(string $text): string {
+    return htmlspecialchars($text, ENT_QUOTES, 'UTF-8');
+}
+
+
+function site_url(string $path = '', ?string $scheme = null): string {
+    return 'https://example.test' . $path;
+}
+
+
+function wp_nonce_field(string $action = '', string $name = '_wpnonce', bool $referer = true, bool $display = true): string {
+    $field = '<input type="hidden" name="' . esc_attr($name) . '" value="valid-test-nonce" />';
+    if ($display) {
+        echo $field;
+    }
+    return $field;
 }
 
 

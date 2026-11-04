@@ -19,19 +19,66 @@ class RespectifyClientAsync {
         ?string $replyToComment = null,
         ?array $sensitiveTopics = null,
         ?array $dogwhistleExamples = null,
-        ?\RespectifyScoper\Respectify\Moderation\ModerationTolerances $tolerances = null
+        ?\RespectifyScoper\Respectify\Moderation\ModerationTolerances $tolerances = null,
+        ?string $revisionToken = null
     ): \React\Promise\PromiseInterface {}
     public function checkUserCredentials(): \React\Promise\PromiseInterface {}
 }
 
+namespace RespectifyScoper\Respectify\Exceptions;
+
+class RespectifyException extends \Exception {
+    public function __construct(string $message = "", int $statusCode = 0, ?array $responseData = null, ?\Throwable $previous = null, ?string $responseBody = null) {}
+    public function getStatusCode(): ?int {}
+    public function getErrorCode(): ?string {}
+    /** @return array<string, mixed>|null */
+    public function getResponseData(): ?array {}
+    public function getResponseBody(): ?string {}
+}
+class BadRequestException extends RespectifyException {}
+class ArticleContextNotFoundException extends BadRequestException {
+    public const MARKER = 'Article context not found';
+}
+class UnauthorizedException extends RespectifyException {}
+class PaymentRequiredException extends RespectifyException {}
+class FreeAllowanceExhaustedException extends PaymentRequiredException {
+    public const ERROR_CODE = 'free_allowance_exhausted';
+    public const DEFAULT_UPGRADE_URL = 'https://respectify.ai/dashboard/billing';
+    public function getUpgradeUrl(): string {}
+}
+class RevisionLimitReachedException extends RespectifyException {
+    public const ERROR_CODE = 'revision_limit_reached';
+}
+class RateLimitedException extends RespectifyException {
+    public const ERROR_CODE_FREE_RATE_LIMITED = 'free_rate_limited';
+    public function getRetryAfterSeconds(): ?int {}
+}
+class UnsupportedMediaTypeException extends RespectifyException {}
+class ServerException extends RespectifyException {}
+class JsonDecodingException extends RespectifyException {}
+
+namespace RespectifyScoper\Respectify\Revision;
+
+interface RevisionTokenCarrier {
+    public function getRevisionToken(): ?string;
+    public function setRevisionToken(?string $revisionToken): void;
+}
+
+final class RevisionToken {
+    public const HEADER = 'X-Respectify-Revision-Token';
+    public static function isWellFormed(string $token): bool {}
+}
+
 namespace RespectifyScoper\Respectify\Schemas;
 
-class MegaCallResult {
+class MegaCallResult implements \RespectifyScoper\Respectify\Revision\RevisionTokenCarrier {
     public ?CommentScore $commentScore;
     public ?SpamDetectionResult $spamCheck;
     public ?CommentRelevanceResult $relevanceCheck;
     public ?DogwhistleResult $dogwhistleCheck;
     public function __construct(array $data) {}
+    public function getRevisionToken(): ?string {}
+    public function setRevisionToken(?string $revisionToken): void {}
 }
 
 class CommentScore {
