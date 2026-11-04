@@ -3,7 +3,7 @@ Contributors: vintagedave, respectify
 Tags: comments, moderation, community, user engagement, spam
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 0.4.2
+Stable tag: 0.5.0
 License: GPLv3
 License URI: http://www.gnu.org/licenses/gpl-3.0.html
 
@@ -29,6 +29,15 @@ Respectify is available in the Wordpress plugins directory, so:
 4. That's it!
 
 == Changelog ==
+
+= 0.5.0 =
+* Supports Respectify's free plan, which gives an account a fixed number of free comments for life
+* When the free comments are used up, Respectify stops moderating and comments are no longer held: they are published or held according to your WordPress Discussion settings, with no Respectify check, and commenters see no error. Site administrators see a notice in the dashboard with an Add credit link that stays until the account is moderating again, and get the usual (at most daily) email
+* A comment sent back for revision on the free plan carries a revision token, which the comment form (with or without JavaScript) sends back with the revised comment, so a revision is not counted as a new free comment. The token is never stored by the plugin
+* When a free-plan comment has been revised as many times as the plan allows, it is held for the moderators and the commenter is thanked rather than shown an error
+* The comment form without JavaScript now shows the comment in an editable form on the feedback page, so it can be revised and resubmitted there
+* The settings page account panel shows how many free comments are used, or that the plan is used up, with an Add credit link
+* Requires respectify-php 0.8.0
 
 = 0.4.2 =
 * Security: comments sent from the comment form with JavaScript now go through WordPress's own comment rules before Respectify is asked. Comments on posts that are closed to comments, private, password-protected or don't exist are refused, as are duplicates and floods, and comments from visitors who are not logged in when your site requires it. WordPress's "Comment must be manually approved" setting and moderation keys now hold these comments too, and other anti-spam plugins such as Akismet see them
