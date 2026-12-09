@@ -1,13 +1,13 @@
 === Respectify ===
 Contributors: vintagedave, respectify
-Tags: comments, moderation, community, user engagement, spam
-Tested up to: 7.1
+Tags: comments, comment moderation, moderation, community, user engagement
+Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 0.5.1
+Stable tag: 0.5.2
 License: GPLv3
 License URI: http://www.gnu.org/licenses/gpl-3.0.html
 
-Healthy internet comments! Use Respectify to help your commenters post in a way that builds community.
+AI comment coaching that helps commenters fix toxic posts before they publish. 200 free comments, no credit card.
 
 == Description ==
 
@@ -17,7 +17,15 @@ You can guide healthy interaction, catch dogwhistles, keep comments on-topic, av
 
 Respectify's feedback is intended to encourage and teach good communication. It's not meant for censorship but for healthy engagement and understanding. We hope as your users write more comments, they will need Respectify's feedback less and less.
 
-Respectify is a commercial service (it's meant to benefit the world, but it costs us money to run) so please [sign up for an API key](https://respectify.ai).
+= Free to start =
+
+Every account starts with 200 free comments, with no credit card and no time limit. [Create an account](https://respectify.ai/register) to get your API key. After the free comments you pay per comment, with no subscription: see [pricing](https://respectify.ai/pricing).
+
+= Looking for a Perspective API replacement? =
+
+Google is shutting down its Perspective API, which many sites used to score comments for toxicity. Respectify is built for the same job and goes further: instead of only giving you a toxicity score, this plugin tells the commenter what is wrong and lets them fix it before the comment is published. You do not need Perspective, or any code, to use it.
+
+If you call Perspective from your own code, Respectify also offers a [near drop-in Perspective-compatible API](https://respectify.ai/perspective), so you can switch the endpoint and keep your existing flow.
 
 == Installation ==
 
@@ -28,7 +36,46 @@ Respectify is available in the Wordpress plugins directory, so:
 3. In Settings > Respectify, add your email and API key that you get from [respectify.ai](https://respectify.ai). (If you don't have one, [create an account](https://respectify.ai/register).)
 4. That's it!
 
+== Frequently Asked Questions ==
+
+= What does it cost? =
+
+It is free to start: every account gets 200 free comments, with no credit card and no time limit. After that you add balance to your account and pay per comment. There is no subscription, and the smallest top-up is $5. Current prices are on the [pricing page](https://respectify.ai/pricing).
+
+= What happens after the 200 free comments? =
+
+Respectify stops checking comments until you add balance. Your site keeps working: comments are published or held according to your WordPress Discussion settings, with no Respectify check, and commenters see no error. Site administrators see a notice in the dashboard with an Add credit link, and get an email (at most one a day). Your API key and settings stay as they are, and checking starts again as soon as you add balance.
+
+= Does it work with Akismet? =
+
+Yes. Respectify works alongside Akismet and other anti-spam plugins. Comments still go through WordPress's own comment rules, and other plugins such as Akismet see them as usual. Respectify has its own spam check, which you can turn off in Settings if you would rather leave spam to Akismet.
+
+= Is commenters' data stored? =
+
+The plugin sends Respectify the text of the comment, the comment it replies to (if any) and the text of the post, so the comment can be judged in context. It does not send the commenter's name, email address or IP address.
+
+Respectify does not store the text of the comments it checks. It keeps a one-way fingerprint and the comment's length for accuracy monitoring, which cannot be turned back into what was written. The AI services that check the comments do not train on them. Details are in the [privacy policy](https://respectify.ai/legal/privacy).
+
+On your own site, comments are stored by WordPress as usual. The plugin itself stores only its settings.
+
+= Do commenters need JavaScript? =
+
+No. With JavaScript, feedback appears under the comment form without leaving the page. Without it, the commenter sees the feedback on a page with their comment in an editable form, and can revise and resubmit it there.
+
+== Screenshots ==
+
+1. A commenter writes something rude. Before it is posted, Respectify tells them what is wrong and asks them to edit it.
+2. The same commenter's second try, published as a normal comment.
+3. The settings page: your API key and account status, and how strict to be about each kind of problem.
+4. Keep comments on topic, list topics you do not want discussed, and catch dogwhistles.
+
 == Changelog ==
+
+= 0.5.2 =
+* The plugin's description now covers the free plan, frequently asked questions and moving from Google's Perspective API, and has screenshots
+* Tested with WordPress 7.2
+* Fix: the Respectify logo on the settings page and under commenter feedback no longer has its last letter cut off
+* No change to how comments are checked
 
 = 0.5.1 =
 * New look to match the redesigned respectify.ai: the Respectify logo and plugin icon are now blue, and the feedback shown to commenters uses the same blue, with a softer green for the success message
