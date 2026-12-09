@@ -71,6 +71,10 @@ svn add --quiet --force trunk assets
   svn delete --quiet --force "$missing"
 done
 
+# WordPress.org serves images as downloads unless SVN knows their type.
+find assets -maxdepth 1 -name '*.png' -exec svn propset --quiet svn:mime-type image/png {} +
+find assets -maxdepth 1 -name '*.jpg' -exec svn propset --quiet svn:mime-type image/jpeg {} +
+
 echo
 echo "Changes to be committed:"
 CHANGES="$(svn status trunk assets)"
