@@ -1,6 +1,9 @@
 :root {
-    --respectify-message-color: rgba(135, 206, 235, 1); /* Skyblue CSS constant in hex */
-    --respectify-message-background-color: rgba(135, 206, 235, 0.15); /* Skyblue CSS constant, semitransparent */
+    /* Respectify's "blue pencil" blue. The background is semitransparent so it sits on any theme. */
+    --respectify-message-color: rgba(126, 186, 237, 1);
+    --respectify-message-background-color: rgba(126, 186, 237, 0.15);
+    --respectify-success-color: rgba(47, 143, 107, 1);
+    --respectify-success-background-color: rgba(47, 143, 107, 0.15);
 }
 
 .respectify-message {
@@ -35,8 +38,8 @@
 }
 
 .respectify-success {
-    color: green;
-    background-color: rgba(0, 255, 0, 0.15);
+    color: var(--respectify-success-color);
+    background-color: var(--respectify-success-background-color);
     margin-top: 10px;
 }
 
