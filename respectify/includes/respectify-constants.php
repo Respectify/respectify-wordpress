@@ -6,7 +6,7 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit; // Exit if accessed directly
 }
 
-const RESPECTIFY_VERSION = '0.5.0';
+const RESPECTIFY_VERSION = '0.5.1';
 
 const OPTION_EMAIL = 'respectify_email';
 // Set while the account's free comments are used up and Respectify has stopped moderating: comments go through under

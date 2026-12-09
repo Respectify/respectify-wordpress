@@ -3,7 +3,7 @@ Contributors: vintagedave, respectify
 Tags: comments, moderation, community, user engagement, spam
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 0.5.0
+Stable tag: 0.5.1
 License: GPLv3
 License URI: http://www.gnu.org/licenses/gpl-3.0.html
 
@@ -29,6 +29,10 @@ Respectify is available in the Wordpress plugins directory, so:
 4. That's it!
 
 == Changelog ==
+
+= 0.5.1 =
+* New look to match the redesigned respectify.ai: the Respectify logo and plugin icon are now blue, and the feedback shown to commenters uses the same blue, with a softer green for the success message
+* No change to how comments are checked
 
 = 0.5.0 =
 * Supports Respectify's free plan, which gives an account a fixed number of free comments for life
