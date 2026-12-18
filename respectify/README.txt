@@ -1,46 +1,86 @@
-=== Respectify ===
+=== Respectify – AI Comment Moderation & Coaching ===
 Contributors: vintagedave, respectify
-Tags: comments, comment moderation, moderation, community, user engagement
+Tags: comments, comment moderation, moderation, toxic comments, perspective api
+Requires at least: 6.6
 Tested up to: 7.2
 Requires PHP: 8.1
-Stable tag: 0.5.2
+Stable tag: 0.5.3
 License: GPLv3
 License URI: http://www.gnu.org/licenses/gpl-3.0.html
 
-AI comment coaching that helps commenters fix toxic posts before they publish. 200 free comments, no credit card.
+AI comment moderation that coaches commenters to fix rude, toxic or off-topic comments before they post. 200 comments free, no credit card.
 
 == Description ==
 
-Respectify helps you build healthy conversation on your site. Comments are analysed before being published, and when users show common ways of writing unhelpful comments -- ones that don't contribute well to a good conversation -- Respectify shows feedback and lets them edit.
+Most comment moderation decides after the fact. A comment is held, deleted or marked as spam, and the person who wrote it never finds out why. Respectify works earlier. When someone writes a comment that is rude, toxic, off topic or low effort, they see what the problem is, in plain words, before it posts, and they get the chance to fix it. Most people do.
 
-You can guide healthy interaction, catch dogwhistles, keep comments on-topic, avoid objectionable material, filter spam, and more — ideal for sites serving marginalised communities, news sites covering sensitive topics, forums that have experienced brigading, political discussion where coded language is common, or any community where specific patterns tend to derail conversation. All of this is configurable in the Settings page.
+Think of it as an editor's note, not a ban hammer. We aren't trying to make everyone agree. We're trying to make the disagreement worth reading.
 
-Respectify's feedback is intended to encourage and teach good communication. It's not meant for censorship but for healthy engagement and understanding. We hope as your users write more comments, they will need Respectify's feedback less and less.
+= Your first 200 comments are free =
 
-= Free to start =
+Every account starts with 200 free comments, with no credit card and no time limit. [Create an account](https://respectify.ai/register) to get your API key. After that you pay per comment, with no subscription. See [pricing](https://respectify.ai/pricing).
 
-Every account starts with 200 free comments, with no credit card and no time limit. [Create an account](https://respectify.ai/register) to get your API key. After the free comments you pay per comment, with no subscription: see [pricing](https://respectify.ai/pricing).
+= A replacement for Google's Perspective API =
 
-= Looking for a Perspective API replacement? =
-
-Google is shutting down its Perspective API, which many sites used to score comments for toxicity. Respectify is built for the same job and goes further: instead of only giving you a toxicity score, this plugin tells the commenter what is wrong and lets them fix it before the comment is published. You do not need Perspective, or any code, to use it.
+Google is shutting down its Perspective API, which many sites used to score comments for toxicity. Respectify does the same job and goes further: instead of only giving you a toxicity score, it tells the commenter what is wrong and lets them fix it before the comment is published. You don't need any code to use this plugin.
 
 If you call Perspective from your own code, Respectify also offers a [near drop-in Perspective-compatible API](https://respectify.ai/perspective), so you can switch the endpoint and keep your existing flow.
 
+= How it works =
+
+1. A visitor writes a comment and selects Post Comment.
+2. Respectify checks it against the post it is on, and against the levels you set.
+3. If it's fine, it posts as normal. If it isn't, the visitor sees what's wrong, quoted from their own comment, with a suggestion for saying it another way.
+4. They edit and post again. You get a better comment instead of a moderation job.
+
+= What it checks =
+
+* **Toxicity and tone**: threats, identity attacks, harassment, sexual content, insults, profanity and dismissive tone
+* **Reasoning and effort**: logical fallacies, low-effort posts and overall comment quality
+* **Relevance**: whether the comment is about the post at all
+* **Undesired topics**: list the topics you don't want discussed on your site
+* **Dogwhistles**: coded language that is easy for a human moderator to miss
+* **Spam**: clear spam is handled by your spam setting, and comments that only might be spam go back to their writer with a suggestion, such as removing a link
+
+Each check has its own strictness, from Permissive to Zero tolerance, and you can turn off any check you don't need. You are only billed for the checks that are on.
+
+= Who it's for =
+
+News sites covering sensitive topics, blogs whose comment sections have turned sour, communities that have been brigaded, sites serving marginalised communities, political discussion where coded language is common, and anyone who would rather fix a comment section than close it.
+
+= Works with what you already have =
+
+* Works alongside Akismet and other anti-spam plugins
+* Works with your theme's normal comment form, with or without JavaScript
+* If your free comments run out, comments follow your WordPress Discussion settings and commenters see no error. If Respectify can't be reached, comments are held for you to review, not lost
+* Sends only the comment and post text. Never the commenter's name, email address or IP address
+
 == Installation ==
 
-Respectify is available in the Wordpress plugins directory, so:
+Setup takes about two minutes.
 
-1. Go to the Plugins menu in the Wordpress admin interface, and select Add New Plugin
-2. Search for Respectify, and install
-3. In Settings > Respectify, add your email and API key that you get from [respectify.ai](https://respectify.ai). (If you don't have one, [create an account](https://respectify.ai/register).)
-4. That's it!
+1. In your WordPress admin, go to Plugins > Add New Plugin, search for Respectify, and select Install Now, then Activate.
+2. [Create a free Respectify account](https://respectify.ai/register) and copy your API key.
+3. In Settings > Respectify, enter your email and API key, and select Test.
+4. Choose how strict to be about each kind of problem, or keep the defaults. That's it.
 
 == Frequently Asked Questions ==
 
 = What does it cost? =
 
 It is free to start: every account gets 200 free comments, with no credit card and no time limit. After that you add balance to your account and pay per comment. There is no subscription, and the smallest top-up is $5. Current prices are on the [pricing page](https://respectify.ai/pricing).
+
+= Is it a replacement for Google's Perspective API? =
+
+Yes. Perspective is being shut down. If you used a plugin or your own code to score comments with Perspective, this plugin does that job without any code, and also shows the commenter what to fix. If you call Perspective from your own code, see the [Perspective-compatible API](https://respectify.ai/perspective).
+
+= Does it delete comments? =
+
+No comment is deleted for being rude. It goes back to the person who wrote it, with feedback, so they can fix it. Comments that are clearly spam follow your How to Handle Spam setting.
+
+= Is this censorship? =
+
+No. Commenters can disagree as strongly as they like. Respectify points out insults, bad-faith arguments and off-topic posts, and asks the writer to make their point without them. You choose how strict each check is.
 
 = What happens after the 200 free comments? =
 
@@ -70,6 +110,10 @@ No. With JavaScript, feedback appears under the comment form without leaving the
 4. Keep comments on topic, list topics you do not want discussed, and catch dogwhistles.
 
 == Changelog ==
+
+= 0.5.3 =
+* New plugin directory listing: clearer name, description, tags and FAQ, plus a banner and PNG icons
+* No change to how comments are checked
 
 = 0.5.2 =
 * The plugin's description now covers the free plan, frequently asked questions and moving from Google's Perspective API, and has screenshots
